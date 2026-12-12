@@ -376,22 +376,11 @@
     }
     return tree(root, "Root") || note("No matching fields.");
   }
-  function sampleFields(value) {
-    const fields = [];
-    function visit(part, path) {
-      if (fields.length >= 500 || path.length > 18) return;
-      const type = Array.isArray(part) ? "array" : part === null ? "null" : typeof part;
-      fields.push({path, type});
-      if (Array.isArray(part) && part.length) visit(part[0], [...path, 0]);
-      else if (A.record(part)) for (const [key, value] of Object.entries(part)) visit(value, [...path, key]);
-    }
-    visit(value, []);
-    return fields;
-  }
   function openMapping(node) {
     const item = endpoint(node);
     const earlier = A.preceding(flow, node.id);
     const mappings = structuredClone(node.mappings);
+    let requestExample = structuredClone(node.requestExample || []);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
     const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)]));
@@ -412,11 +401,24 @@
     const valueField = field("Manual value (JSON)", value);
     const preview = el("pre");
     const list = el("div", {class:"mapping-list"});
-    const sampleInput = input("", {type:"file", accept:".json", hidden:true});
-    const loadExample = btn("Import response example", () => sampleInput.click());
+    const sampleInput = input("", {type:"file", accept:".json,.xml,.soap", hidden:true});
+    const sampleText = textarea("", {maxlength:A.limits.import, rows:6});
+    const sampleTitle = el("h3");
+    let sampleSide = "", sampleNode = "";
+    const samplePanel = el("div", {class:"fields", hidden:true}, [
+      sampleTitle, field("Example body",sampleText),
+      el("div", {class:"row"}, [
+        btn("Use Example", () => applySample(sampleText.value)),
+        btn("Open File", () => sampleInput.click()),
+        btn("Cancel", () => { samplePanel.hidden = true; sampleText.value = ""; }),
+        sampleInput
+      ])
+    ]);
+    const loadExample = btn("Add Response Example", () => openSample("response",source.value));
+    const loadRequest = btn("Add Request Example", () => openSample("request",node.id), {disabled:["GET","HEAD"].includes(item.method)});
     const message = note("", true);
     message.setAttribute("role","status");
-    const sourceOptions = el("div", {class:"row"}, [source, responsePart, variants, loadExample, sampleInput]);
+    const sourceOptions = el("div", {class:"row"}, [source, responsePart, variants, loadExample]);
     responsePart.setAttribute("aria-label","Response part");
     source.setAttribute("aria-label", "Earlier node");
     variants.setAttribute("aria-label", "Response status and media type");
@@ -464,14 +466,66 @@
       toggleFields();
       updateTrees();
     }
+    function capturedFields(sourceNode) {
+      const step = report?.steps.find(step => step.id === sourceNode);
+      if (!step?.response || step.response.truncated || step.response.body === undefined) return [];
+      const found = nodeById(sourceNode);
+      const operation = found && endpoint(found);
+      const body = step.response.body;
+      if (operation?.soap) {
+        try { return A.soapExampleFields(operation,body,false); } catch { return []; }
+      }
+      const fields = A.exampleFields(body);
+      return typeof body === "string" && !A.isJson(step.response.headers?.["content-type"] || "") ? [] : fields;
+    }
+    let captured = [];
     function fillVariants() {
       const candidate = endpoint(nodeById(source.value) || node);
       const choices = earlier.length && candidate ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "")]) : [];
-      if (samples.has(source.value)) choices.push(["sample","Imported JSON example"]);
+      captured = capturedFields(source.value);
+      if (captured.length) choices.push(["captured","Captured response"]);
+      if (samples.has(source.value)) choices.push(["sample","Added response example"]);
       variants.replaceChildren(...choices.map(([value, text]) => el("option", {value,text})));
       variants.disabled = !choices.length;
       source.disabled = responsePart.disabled = !earlier.length;
       loadExample.disabled = !earlier.length;
+      const usable = candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
+      if (usable >= 0 && earlier.length) variants.value = String(usable);
+      else if (captured.length) variants.value = "captured";
+      else if (samples.has(source.value)) variants.value = "sample";
+    }
+    function openSample(side,id) {
+      sampleSide = side;
+      sampleNode = id;
+      sampleTitle.textContent = side === "request" ? "Request example" : "Response example";
+      sampleText.value = "";
+      sampleText.placeholder = endpoint(nodeById(id))?.soap ? "Paste the SOAP XML envelope or its body element" : "Paste a JSON body";
+      samplePanel.hidden = false;
+      sampleText.focus();
+    }
+    function applySample(text) {
+      try {
+        const selectedNode = nodeById(sampleNode);
+        const operation = selectedNode && endpoint(selectedNode);
+        if (!operation || !text.trim()) throw Error("Enter an example body for an available operation.");
+        const fields = operation.soap && text.trimStart().startsWith("<")
+          ? A.soapExampleFields(operation,text,sampleSide === "request")
+          : A.exampleFields(A.parse(text));
+        if (!fields.length) throw Error("The example did not contain any fields.");
+        if (sampleSide === "request") requestExample = A.normalizeRequestExample(fields);
+        else {
+          samples.set(sampleNode,fields);
+          source.value = sampleNode;
+          responsePart.value = "body";
+          fillVariants();
+          variants.value = "sample";
+          toggleFields();
+        }
+        samplePanel.hidden = true;
+        sampleText.value = "";
+        message.textContent = "";
+        updateSummary();
+      } catch (error) { message.textContent = error.message; }
     }
     function updateTrees() {
       const q = search.value.trim().toLowerCase();
@@ -480,7 +534,7 @@
       const sourceEndpoint = sourceNode && endpoint(sourceNode);
       const sample = samples.get(source.value);
       const variant = sourceEndpoint?.responses[Number(variants.value)];
-      const sources = variants.value === "sample" ? sample : variant?.fields;
+      const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
       function draggableSource(label, path, header) {
         const button = btn(label, () => selectSource(path,header), {draggable:"true"});
         button.addEventListener("dragstart", event => {
@@ -499,10 +553,10 @@
         left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
           const path = A.pointer(field.path);
           return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
-        }) : note(earlier.length ? "No response schema here. Import JSON or type a pointer." : "Connect an earlier node to map its response."));
+        }) : note(earlier.length ? "No response fields declared. Add a response example or type a body pointer." : "Connect an earlier node to map its response. This node can use manual inputs."));
       }
       const groups = new Map();
-      for (const field of item.request) {
+      for (const field of A.mergeFields(item.request,requestExample)) {
         const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
         if (!match(field) || filter.value === "required" && !field.required || filter.value === "mapped" && !mapped) continue;
         if (!groups.has(field.location)) groups.set(field.location, []);
@@ -530,7 +584,7 @@
           return button;
         })
       ])));
-      if (!right.children.length) right.append(note("No matching fields. Enter a target pointer manually."));
+      if (!right.children.length) right.append(note("No request fields to display. Add a request example or enter a target pointer."));
     }
     function updateSummary() {
       list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
@@ -542,7 +596,7 @@
       ])));
       updateTrees();
       try {
-        const result = A.request({...node,mappings}, item, new Map(), true);
+        const result = A.request({...node,mappings,requestExample}, item, new Map(), true);
         preview.textContent = A.pretty({url:result.url, headers:result.headers, body:result.body, warnings:result.warnings});
       } catch (error) { preview.textContent = error instanceof TypeError ? "Invalid request configuration." : error.message; }
     }
@@ -577,12 +631,11 @@
     sampleInput.onchange = async () => {
       const file = sampleInput.files[0];
       sampleInput.value = "";
+      if (!file) return;
       try {
-        samples.set(source.value, sampleFields(await A.readFile(file)));
-        fillVariants();
-        variants.value = "sample";
-        updateTrees();
-      } catch (error) { message.textContent = "Invalid response example: " + error.message; }
+        if (file.size > A.limits.import) throw Error("The example exceeds the 5 MiB limit.");
+        applySample(await file.text());
+      } catch (error) { message.textContent = error.message; }
     };
     toggleFields();
     fillVariants();
@@ -592,8 +645,9 @@
       el("div", {class:"row"}, [search, filter]),
       el("div", {class:"two"}, [
         el("section", {class:"stack"}, [el("h3", {text:"Earlier responses"}), sourceOptions, left]),
-        el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), right])
+        el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), loadRequest, right])
       ]),
+      samplePanel,
       el("div", {class:"two"}, [field("Target location", location), field("Target JSON pointer", target)]),
       field("Source", kind), responseField, headerField, valueField, bearer.label,
       note('Array source examples: /accounts/0/id or /accounts/[type="CHECKING"]/id. Use an empty pointer for the entire JSON value.'),
@@ -603,6 +657,7 @@
     ]);
     modal("Configure Mapping · " + node.method + " " + operationLabel(item), content, [{text:"Save Mappings", primary:true, action:() => {
       node.mappings = mappings;
+      node.requestExample = requestExample;
       changed();
       dialog.close();
       renderDetails();

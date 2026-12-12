@@ -38,6 +38,19 @@ Object.assign(APIFlow, (() => {
     }
     return result;
   }
+  function normalizeRequestExample(fields) {
+    if (fields === undefined) return undefined;
+    assert(Array.isArray(fields) && fields.length <= 500,"Invalid request example fields.");
+    return fields.map(field => {
+      assert(record(field) && Array.isArray(field.path) && field.path.length <= 21 &&
+        field.path.every(part => typeof part === "string" || part === 0) &&
+        (field.namespace === undefined || bounded(field.namespace,2048)) &&
+        (field.type === undefined || ["object","array","string","number","boolean","null"].includes(field.type)), "Invalid request example field.");
+      const path = field.path.map(part => APIFlow.checkKey(part));
+      return {path, location:"body", inferred:true, type:field.type,
+        ...(field.namespace !== undefined ? {namespace:field.namespace} : {})};
+    });
+  }
   function normalizeFlow(raw) {
     APIFlow.checkData(raw);
     assert(record(raw) && [1, 2].includes(raw.schemaVersion), "Unsupported flow schema version.");
@@ -72,7 +85,9 @@ Object.assign(APIFlow, (() => {
         return !retired;
       }).map(normalizeMapping);
       APIFlow.validateMappings(mappings);
-      return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}), x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid};
+      const requestExample = normalizeRequestExample(node.requestExample);
+      return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}),
+        x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid, ...(requestExample?.length ? {requestExample} : {})};
     });
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
@@ -230,5 +245,5 @@ Object.assign(APIFlow, (() => {
       download(new Blob([fflate.zipSync(entries, {level: 1})], {type:"application/zip"}), name + ".zip");
     }
   }
-  return {newFlow, normalizeFlow, normalizeMapping, readFile, loadApi, saveFlow, saveReport, importReport};
+  return {newFlow, normalizeFlow, normalizeMapping, normalizeRequestExample, readFile, loadApi, saveFlow, saveReport, importReport};
 })());

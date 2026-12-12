@@ -17,6 +17,8 @@ Use **Update** in the API Library to fetch a definition again or replace its URL
 
 ## Mapping
 
+- When a contract omits fields, use **Add Request Example** or **Add Response Example**. Paste JSON for REST or an XML envelope or body element for SOAP. Samples supply field paths; they do not fill values automatically.
+- OpenAPI JSON examples and alternatives appear in the mapping trees. After a run, **Captured response** exposes fields from the selected earlier step when its body is available. When a request example is saved with the flow, only the inferred field paths and types are saved.
 - Targets use JSON Pointers. An empty pointer targets the entire body. Use `/customer/id` for a nested field and `/Authorization` for an Authorization header. For a literal slash or tilde in a property name, use `~1` or `~0`.
 - Use `/accounts/0/id` or `/accounts/[first]/id` to pick the first item. Use `/accounts/[type="CHECKING"]/id` when exactly one item must match. A missing or non-unique selection is reported.
 - To map an HTTP response header, select the earlier node and **Headers**. Choose a documented or previously observed header, or type its name. Header names are case-insensitive and values map as strings. The browser must expose the header through CORS.

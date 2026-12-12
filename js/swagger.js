@@ -58,10 +58,50 @@ Object.assign(APIFlow, (() => {
     const resolved = resolve(root, target, warnings, [...seen, ref]);
     return {value: record(resolved.value) ? {...resolved.value, ...siblings} : resolved.value, seen: resolved.seen};
   }
+  function exampleFields(value) {
+    const fields = new Map();
+    let visited = 0;
+    function visit(part,path) {
+      if (++visited > 2200 || fields.size >= 500 || path.length > 20) return;
+      const type = Array.isArray(part) ? "array" : part === null ? "null" : typeof part;
+      const key = JSON.stringify(path);
+      const previous = fields.get(key);
+      fields.set(key,{path,type:previous && previous.type !== type ? undefined : type,inferred:true});
+      if (Array.isArray(part)) {
+        for (const item of part.slice(0,30)) visit(item,[...path,0]);
+      } else if (record(part)) {
+        for (const [name,value] of Object.entries(part)) visit(value,[...path,name]);
+      }
+    }
+    if (value !== undefined) visit(value,[]);
+    return [...fields.values()];
+  }
+  function mergeFields(fields, extra) {
+    const known = new Set(fields.map(field => JSON.stringify([field.location,field.path])));
+    return [...fields,...extra.filter(field => {
+      const key = JSON.stringify([field.location,field.path]);
+      if (known.has(key)) return false;
+      known.add(key);
+      return true;
+    })];
+  }
+  function mediaExamples(root,media,warnings) {
+    const examples = [];
+    if (own(media,"example")) examples.push(media.example);
+    for (const raw of Object.values(media?.examples || {}).slice(0,20)) {
+      const example = resolve(root,raw,warnings).value;
+      if (own(example,"value")) examples.push(example.value);
+    }
+    return examples;
+  }
+  function fieldsFor(root,schema,warnings,mode,examples = []) {
+    const documented = schemaFields(root,schema,warnings).expand(mode);
+    return mergeFields(documented,examples.flatMap(exampleFields));
+  }
   function schemaFields(root, schema, warnings) {
     const fields = new Map();
     let visits = 0;
-    function visit(schema, path, required, seen, mode, depth = 0) {
+    function visit(schema, path, required, seen, mode, depth = 0, alternative = false) {
       if (++visits > 1900 || depth > 32) {
         warnings.add("Schema field expansion was limited.");
         return;
@@ -76,18 +116,29 @@ Object.assign(APIFlow, (() => {
       const key = JSON.stringify(path);
       if (type || value.enum || !fields.has(key)) {
         const old = fields.get(key);
-        fields.set(key, {path, type: type || old?.type, enum: value.enum || old?.enum, required: Boolean(required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || old?.nullable)});
+        fields.set(key, {path, type: alternative ? old?.type : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || old?.nullable)});
       }
       if (Array.isArray(value.allOf)) {
-        for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1);
+        for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1, alternative);
+      }
+      for (const alternatives of [value.oneOf,value.anyOf]) {
+        if (!Array.isArray(alternatives)) continue;
+        for (const part of alternatives) visit(part,path,false,result.seen,mode,depth + 1,true);
+      }
+      const examples = [value.example,...(Array.isArray(value.examples) ? value.examples.slice(0,8) : [])];
+      for (const field of examples.flatMap(exampleFields)) {
+        if (fields.size >= 1900) break;
+        const examplePath = [...path,...field.path];
+        const exampleKey = JSON.stringify(examplePath);
+        if (!fields.has(exampleKey)) fields.set(exampleKey,{...field,path:examplePath});
       }
       const requiredKeys = Array.isArray(value.required) ? value.required : [];
       for (const [name, property] of Object.entries(value.properties || {})) {
         const resolved = resolve(root, property, warnings, result.seen).value;
         if (mode === "request" && resolved?.readOnly || mode === "response" && resolved?.writeOnly) continue;
-        visit(property, [...path, name], requiredKeys.includes(name), result.seen, mode, depth + 1);
+        visit(property, [...path, name], requiredKeys.includes(name), result.seen, mode, depth + 1, alternative);
       }
-      if (record(value.items)) visit(value.items, [...path, 0], false, result.seen, mode, depth + 1);
+      if (record(value.items)) visit(value.items, [...path, 0], false, result.seen, mode, depth + 1, alternative);
     }
     return {fields, expand(mode) { visit(schema, [], false, [], mode); return [...fields.values()]; }};
   }
@@ -167,14 +218,17 @@ Object.assign(APIFlow, (() => {
           contentType = types.find(isJson) || "";
           bodyRequired = Boolean(body.required);
           if (types.some(type => !isJson(type))) warnings.add("Request bodies support JSON content types only.");
-          if (contentType) request.push(...schemaFields(root, body.content[contentType]?.schema, warnings).expand("request").map(field => ({...field, location: "body"})));
+          if (contentType) {
+            const media = body.content[contentType];
+            request.push(...fieldsFor(root,media?.schema,warnings,"request",mediaExamples(root,media,warnings)).map(field => ({...field,location:"body"})));
+          }
         }
         for (const param of params.values()) {
           if (v2 && param.in === "body") {
             contentType = Array.isArray(consumes) ? consumes.find(isJson) || "" : "application/json";
             bodyRequired = Boolean(param.required);
             if (!contentType) warnings.add("Request bodies support JSON content types only.");
-            if (contentType) request.push(...schemaFields(root, param.schema, warnings).expand("request").map(field => ({...field, location: "body"})));
+            if (contentType) request.push(...fieldsFor(root,param.schema,warnings,"request",[param.example]).map(field => ({...field,location:"body"})));
             continue;
           }
           if (!["path", "query", "header"].includes(param.in)) {
@@ -193,10 +247,10 @@ Object.assign(APIFlow, (() => {
         const responses = [];
         for (const [status, responseRef] of Object.entries(operation.responses || {})) {
           const response = resolve(root, responseRef, warnings).value;
-          const variants = v2 && response ? (operation.produces || root.produces || ["application/json"]).map(type => [type, response.schema]) :
-            Object.entries(response?.content || {}).map(([type, part]) => [type, part?.schema]);
-          for (const [type, schema] of variants.length ? variants : [["", undefined]]) {
-            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: isJson(type) ? schemaFields(root, schema, warnings).expand("response") : []});
+          const variants = v2 && response ? (operation.produces || root.produces || ["application/json"]).map(type => [type, response.schema, [response.examples?.[type]]]) :
+            Object.entries(response?.content || {}).map(([type, part]) => [type, part?.schema, mediaExamples(root,part,warnings)]);
+          for (const [type, schema, examples] of variants.length ? variants : [["", undefined]]) {
+            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: isJson(type) ? fieldsFor(root,schema,warnings,"response",examples) : []});
           }
         }
         fieldCount += request.length + responses.reduce((count, response) => count + response.fields.length, 0);
@@ -214,5 +268,5 @@ Object.assign(APIFlow, (() => {
     }
     return {endpoints, warnings: [...warnings]};
   }
-  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect, findEndpoint};
+  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect, findEndpoint, exampleFields, mergeFields};
 })());

@@ -132,7 +132,7 @@ Object.assign(APIFlow, (() => {
     let body;
     const mapped = [];
     const warnings = [];
-    const bodyFields = endpoint.request.filter(field => field.location === "body");
+    const bodyFields = APIFlow.mergeFields(endpoint.request.filter(field => field.location === "body"),node.requestExample || []);
     const errors = [];
     const unavailable = [];
     for (const mapping of node.mappings) {
@@ -146,7 +146,7 @@ Object.assign(APIFlow, (() => {
       }
       const field = targetField(endpoint, mapping);
       const unresolved = preview && mapping.kind === "response";
-      if (!unresolved && field && (!typeValid(value, field.type, field.nullable) || field.enum && !field.enum.some(item => pretty(item) === pretty(value)))) {
+      if (!unresolved && field && !field.inferred && (!typeValid(value, field.type, field.nullable) || field.enum && !field.enum.some(item => pretty(item) === pretty(value)))) {
         const message = label + ": value does not match the documented type or enum.";
         if (!node.allowInvalid && !preview) errors.push(message);
         else warnings.push(message);
@@ -183,7 +183,7 @@ Object.assign(APIFlow, (() => {
       return encodeSegment("{" + name + "}");
     });
     if (errors.length && !preview) throw Object.assign(Error(errors.join(" ")), {mappings: mapped, warnings});
-    if (endpoint.soap) body = APIFlow.encodeSoap(endpoint,body,headers);
+    if (endpoint.soap) body = APIFlow.encodeSoap({...endpoint,request:bodyFields},body,headers);
     else {
       if (body !== undefined && !headers.has("content-type")) headers.set("content-type", endpoint.contentType || "application/json");
       address.pathname = address.pathname.replace(/\/$/, "") + path;
