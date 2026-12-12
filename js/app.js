@@ -533,7 +533,8 @@
           const template = A.requestTemplate(item,requestExample);
           const previous = A.read(existingData[field.location],field.path);
           const sample = A.read(template[field.location],field.path);
-          value.value = A.pretty(previous !== A.MISSING ? previous : sample !== A.MISSING ? sample : A.fieldValue(documented));
+          value.value = A.pretty(previous !== A.MISSING && previous !== undefined ? previous :
+            sample !== A.MISSING && sample !== undefined ? sample : A.fieldValue(documented));
           bearer.control.checked = false;
         }
       } else if (!keepResponse) {
