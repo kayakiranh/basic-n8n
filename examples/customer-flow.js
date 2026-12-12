@@ -1,6 +1,6 @@
 // Embedded example for file:// use. The same workspace is available as customer-flow.json.
 window.APIFlowExample = {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "name": "Customer account workflow",
   "description": "Map a session and one selected account into a test transfer.",
   "documents": [
@@ -62,7 +62,12 @@ window.APIFlowExample = {
               }
             }
           }
-        }
+        },
+        "servers": [
+          {
+            "url": "https://identity.example.invalid"
+          }
+        ]
       }
     },
     {
@@ -270,22 +275,14 @@ window.APIFlowExample = {
               }
             ]
           }
-        }
+        },
+        "host": "accounts.example.invalid",
+        "schemes": [
+          "https"
+        ]
       }
     }
   ],
-  "environments": [
-    {
-      "id": "test",
-      "name": "TEST",
-      "bases": {},
-      "headers": {},
-      "variables": {},
-      "auth": {},
-      "credentials": false
-    }
-  ],
-  "activeEnvironment": "test",
   "nodes": [
     {
       "id": "login",
@@ -305,13 +302,13 @@ window.APIFlowExample = {
           "value": "test-user"
         },
         {
-          "kind": "secret",
+          "kind": "manual",
           "location": "body",
           "path": [
             "password"
           ],
           "prefix": false,
-          "key": "loginPassword"
+          "value": "example-password"
         }
       ],
       "allowInvalid": false

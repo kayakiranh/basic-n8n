@@ -2,9 +2,6 @@
 Object.assign(APIFlow, (() => {
   const {own, record, checkKey, pretty} = APIFlow;
   const MISSING = Symbol("missing");
-  const pattern = /password|passwd|passphrase|secret|credential|authorization|cookie|token|api[-_ ]?key|subscription[-_ ]?key|private[-_ ]?key|client[-_ ]?secret|^pin$/i;
-  const sensitive = name => pattern.test(String(name));
-  const sensitivePath = path => path.some(part => typeof part !== "object" && sensitive(part));
   const pointer = path => path.map(part => "/" + (record(part) ? "[" + part.key + "=" + JSON.stringify(part.value) + "]" : String(part)).replaceAll("~", "~0").replaceAll("/", "~1")).join("");
   function parsePath(text, filters = false) {
     if (text === "") return [];
@@ -109,16 +106,13 @@ Object.assign(APIFlow, (() => {
     }
     return result.filter(Boolean);
   }
-  function lookup(mapping, responses, env, credentials, preview) {
+  function lookup(mapping, responses, preview) {
     if (mapping.kind === "manual") return mapping.value;
-    if (mapping.kind === "env" && own(env.variables, mapping.key)) return env.variables[mapping.key];
-    if (mapping.kind === "secret" && own(credentials, mapping.key)) return credentials[mapping.key];
     if (mapping.kind === "response") {
       if (!responses.has(mapping.source) && preview) return "{response " + pointer(mapping.sourcePath) + "}";
       const response = responses.get(mapping.source);
       if (response?.hasJson) return read(response.json, mapping.sourcePath);
     }
-    if (preview) return "{"+ mapping.kind + " " + (mapping.key || "") + "}";
     return MISSING;
   }
   function encodeSegment(value) {
@@ -126,23 +120,11 @@ Object.assign(APIFlow, (() => {
     if ([".", ".."].includes(string)) throw Error("Dot segments cannot be mapped into a URL path.");
     return encodeURIComponent(string).replace(/[!'()*]/g, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
   }
-  function request(node, endpoint, env, credentials, responses, preview = false) {
+  function request(node, endpoint, responses, preview = false) {
     validateMappings(node.mappings);
-    const base = env.bases[node.doc];
-    const address = APIFlow.url(base || (preview ? "https://api.example.invalid" : ""));
-    const headers = new Headers(env.headers);
-    const auth = env.auth?.[node.doc];
-    if (auth) {
-      const value = own(credentials, auth.key) ? credentials[auth.key] : undefined;
-      if (value === undefined && !preview) throw Object.assign(Error("The API authentication secret is missing."), {missingInput: true});
-      const input = value ?? "[REDACTED]";
-      if (auth.kind === "api-key") headers.set(auth.header, input);
-      if (auth.kind === "bearer") headers.set("authorization", "Bearer " + input);
-      if (auth.kind === "basic") {
-        const base64 = btoa(Array.from(new TextEncoder().encode(input), char => String.fromCharCode(char)).join(""));
-        headers.set("authorization", "Basic " + base64);
-      }
-    }
+    if (!endpoint.baseUrl) throw Error("The API definition does not provide a usable HTTP(S) server for this operation.");
+    const address = new URL(endpoint.baseUrl);
+    const headers = new Headers();
     const query = new URLSearchParams();
     const params = Object.create(null);
     let body;
@@ -155,13 +137,13 @@ Object.assign(APIFlow, (() => {
       if (mapping.kind === "omit") continue;
       const label = mapping.location + pointer(mapping.path);
       let value;
-      try { value = lookup(mapping, responses, env, credentials, preview); } catch (error) { unavailable.push(label + ": " + error.message); continue; }
+      try { value = lookup(mapping, responses, preview); } catch (error) { unavailable.push(label + ": " + error.message); continue; }
       if (value === MISSING || value === undefined) {
         unavailable.push(label + ": the mapped input is unavailable.");
         continue;
       }
       const field = targetField(endpoint, mapping);
-      const unresolved = preview && mapping.kind !== "manual" && mapping.kind !== "env";
+      const unresolved = preview && mapping.kind === "response";
       if (!unresolved && field && (!typeValid(value, field.type, field.nullable) || field.enum && !field.enum.some(item => pretty(item) === pretty(value)))) {
         const message = label + ": value does not match the documented type or enum.";
         if (!node.allowInvalid && !preview) errors.push(message);
@@ -179,7 +161,7 @@ Object.assign(APIFlow, (() => {
         if (Array.isArray(value) && field?.explode) value.forEach(item => query.append(name, record(item) || Array.isArray(item) ? JSON.stringify(item) : String(item)));
         else query.set(name, Array.isArray(value) ? value.join(",") : record(value) ? JSON.stringify(value) : String(value));
       }
-      mapped.push({target: label, source: mapping.kind, value: mapping.kind === "secret" || sensitivePath(mapping.path) ? "[REDACTED]" : value});
+      mapped.push({target: label, source: mapping.kind, value});
     }
     if (unavailable.length) throw Object.assign(Error(unavailable.join(" ")), {missingInput: true, mappings: mapped, warnings});
     for (const field of endpoint.request) {
@@ -204,5 +186,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, sensitive, sensitivePath, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid};
+  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid};
 })());

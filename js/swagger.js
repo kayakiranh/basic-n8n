@@ -91,11 +91,38 @@ Object.assign(APIFlow, (() => {
     }
     return {fields, expand(mode) { visit(schema, [], false, [], mode); return [...fields.values()]; }};
   }
-  function url(value) {
-    if (typeof value !== "string" || !/^https?:\/\//i.test(value.trim())) throw Error("Enter an absolute HTTP(S) base URL.");
-    const parsed = new URL(value.trim());
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) throw Error("Base URLs cannot contain credentials, query, or fragment.");
-    return parsed;
+  function documentUrl(value) {
+    if (typeof value !== "string" || value.length > 4096 || !/^https?:\/\//i.test(value.trim())) {
+      throw Error("Enter an absolute HTTP(S) document URL.");
+    }
+    const address = new URL(value.trim());
+    if (address.username || address.password || address.hash) throw Error("Document URLs cannot contain user info or a fragment.");
+    return address;
+  }
+  function serverAddress(root, item, operation, source) {
+    let address;
+    if (root.swagger === "2.0") {
+      const scheme = operation.schemes?.[0] ?? root.schemes?.[0] ?? source?.protocol.slice(0, -1) ?? "https";
+      const host = root.host ?? source?.host;
+      const path = root.basePath ?? "/";
+      if (!host || !path.startsWith("/") || /[\/?#@\\]/.test(host)) throw Error("Invalid Swagger server.");
+      address = new URL(scheme + "://" + host + path);
+    } else {
+      const server = [operation.servers, item.servers, root.servers].find(servers => Array.isArray(servers) && servers.length)?.[0];
+      let template = server?.url ?? "/";
+      if (typeof template !== "string" || !template.trim()) throw Error("Invalid OpenAPI server.");
+      template = template.replace(/\{([^{}]+)\}/g, (_, name) => {
+        const value = own(server?.variables, name) ? server.variables[name]?.default : undefined;
+        if (typeof value !== "string") throw Error("The server variable needs a default value.");
+        return value;
+      });
+      if (/[{}]/.test(template)) throw Error("Unresolved server variable.");
+      address = new URL(template, source);
+    }
+    if (!["http:", "https:"].includes(address.protocol) || address.username || address.password || address.search || address.hash) {
+      throw Error("Invalid HTTP(S) API base URL.");
+    }
+    return address.href;
   }
   const isJson = value => /(?:\/|\+)json(?:\s*;|$)/i.test(value);
   function safePath(path) {
@@ -106,6 +133,7 @@ Object.assign(APIFlow, (() => {
     const root = doc.spec;
     if (!record(root) || !record(root.paths) || !(root.swagger === "2.0" || /^3\.\d+\.\d+/.test(root.openapi))) throw Error("Expected Swagger 2.0 or OpenAPI 3.x with paths.");
     const v2 = root.swagger === "2.0";
+    const source = doc.sourceUrl === undefined ? undefined : documentUrl(doc.sourceUrl);
     const warnings = new Set();
     const endpoints = [];
     let fieldCount = 0;
@@ -170,22 +198,17 @@ Object.assign(APIFlow, (() => {
         fieldCount += request.length + responses.reduce((count, response) => count + response.fields.length, 0);
         if (fieldCount > 50000) throw Error("The document exceeds the expanded schema field limit.");
         if (endpoints.length >= 500) throw Error("A document can contain at most 500 endpoints.");
+        let baseUrl;
+        try { baseUrl = serverAddress(root, item, operation, source); }
+        catch { warnings.add("Some operations have no usable HTTP(S) server. Check the API definition and its document URL."); }
         endpoints.push({
-          path, method: method.toUpperCase(), request, responses, contentType, bodyRequired,
+          baseUrl, path, method: method.toUpperCase(), request, responses, contentType, bodyRequired,
           name: String(operation.summary || operation.operationId || path),
           search: [doc.name, method, path, operation.operationId, operation.summary, operation.description, operation.tags].join(" ").toLowerCase()
         });
       }
     }
-    const server = v2 && root.host ? (root.schemes?.[0] || "https") + "://" + root.host + (root.basePath || "") : root.servers?.[0]?.url;
-    let base = "";
-    if (typeof server === "string" && !server.includes("{")) {
-      try { base = url(server).href; } catch { /* Environment editor accepts a valid replacement. */ }
-    }
-    if (!v2 && (root.servers?.length > 1 || Object.values(root.paths).some(item => item?.servers || methods.some(method => item?.[method]?.servers)))) {
-      warnings.add("Set the intended server explicitly in Environment. Each API has one base URL per environment.");
-    }
-    return {endpoints, base, warnings: [...warnings]};
+    return {endpoints, warnings: [...warnings]};
   }
-  return {own, record, pretty, id, checkKey, checkData, parse, url, isJson, safePath, inspect};
+  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect};
 })());

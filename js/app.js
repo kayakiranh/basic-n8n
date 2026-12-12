@@ -37,7 +37,6 @@
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
   let session = null, report = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
-  const environment = () => flow.environments.find(env => env.id === flow.activeEnvironment);
   const endpoint = node => apiIndex.get(node.doc)?.endpoints.find(item => item.method === node.method && item.path === node.path);
   const nodeById = id => flow.nodes.find(node => node.id === id);
   const docById = id => flow.documents.find(doc => doc.id === id);
@@ -105,12 +104,11 @@
     else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
   }
   function refreshControls() {
-    for (const id of ["new", "swagger", "import", "save", "environment", "run", "example", "empty-import", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
     $("run").disabled = Boolean(session) || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
     $("cancel").disabled = Boolean(session?.cancelled);
-    $("environment").textContent = "Environment · " + environment().name;
     $("download").disabled = Boolean(session) || !report;
     $("clear").disabled = Boolean(session) || !report;
   }
@@ -382,14 +380,11 @@
     filter.setAttribute("aria-label", "Filter request fields");
     const location = select([["body","Body"],["path","Path"],["query","Query"],["header","Header"]]);
     const target = input("", {placeholder:"/customer/id", maxlength:1200});
-    const kind = select([["manual","Manual JSON value"],["env","Environment variable"],["response","Previous response"],["secret","Session secret"],["omit","Do not send"]]);
+    const kind = select([["manual","Manual JSON value"],["response","Previous response"],["omit","Do not send"]]);
     const sourcePath = input("", {placeholder:"/accounts/0/id", maxlength:1200});
     const value = textarea("", {placeholder:'"text", 0, false, null, [] or {}', maxlength:100000});
-    const key = input("", {placeholder:"Variable or secret name", maxlength:120});
     const bearer = checkbox("Add Bearer prefix", false);
-    const secretResponse = checkbox("Mask this response value in results", false);
     const responseField = field("Response JSON pointer", sourcePath);
-    const keyField = field("Variable or session secret name", key);
     const valueField = field("Manual value (JSON)", value);
     const preview = el("pre");
     const list = el("div", {class:"mapping-list"});
@@ -405,10 +400,8 @@
     const targetKey = () => current().join("\n");
     function toggleFields() {
       responseField.hidden = kind.value !== "response";
-      secretResponse.label.hidden = kind.value !== "response";
-      keyField.hidden = !["env","secret"].includes(kind.value);
       valueField.hidden = kind.value !== "manual";
-      bearer.label.hidden = location.value !== "header" || !["response","secret"].includes(kind.value);
+      bearer.label.hidden = location.value !== "header" || kind.value === "omit";
     }
     function selectSource(path) {
       sourcePath.value = path;
@@ -422,18 +415,14 @@
       const mapped = mappings.find(mapping => entryKey(mapping) === targetKey());
       if (!mapped) {
         if (!keepResponse) {
-          kind.value = A.sensitivePath(field.path) ? "secret" : "manual";
-          key.value = "";
+          kind.value = "manual";
           value.value = "";
           bearer.control.checked = false;
-          secretResponse.control.checked = false;
         }
       } else if (!keepResponse) {
         kind.value = mapped.kind;
         value.value = A.pretty(mapped.value) ?? "";
-        key.value = mapped.key || "";
         bearer.control.checked = mapped.prefix;
-        secretResponse.control.checked = Boolean(mapped.sensitive);
         if (mapped.source) {
           source.value = mapped.source;
           sourcePath.value = A.pointer(mapped.sourcePath);
@@ -509,10 +498,8 @@
       ])));
       updateTrees();
       try {
-        const result = A.request({...node,mappings}, item, environment(), {}, new Map(), true);
-        const auth = environment().auth?.[node.doc];
-        if (auth?.kind === "api-key") result.headers[auth.header.toLowerCase()] = "[REDACTED]";
-        preview.textContent = A.pretty(A.createRedactor().scrub({url:result.url, headers:result.headers, body:result.body, warnings:result.warnings}));
+        const result = A.request({...node,mappings}, item, new Map(), true);
+        preview.textContent = A.pretty({url:result.url, headers:result.headers, body:result.body, warnings:result.warnings});
       } catch (error) { preview.textContent = error instanceof TypeError ? "Invalid request configuration." : error.message; }
     }
     function apply() {
@@ -521,9 +508,7 @@
       if (kind.value === "manual") {
         try { mapping.value = A.parse(value.value); } catch { throw Error("Enter a valid JSON value. Quote strings."); }
       }
-      if (["env","secret"].includes(kind.value)) mapping.key = key.value.trim();
       if (kind.value === "response") {
-        mapping.sensitive = secretResponse.control.checked;
         mapping.source = source.value;
         mapping.sourcePath = A.parsePath(sourcePath.value, true);
       }
@@ -564,7 +549,7 @@
         el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), right])
       ]),
       el("div", {class:"two"}, [field("Target location", location), field("Target JSON pointer", target)]),
-      field("Source", kind), responseField, keyField, valueField, bearer.label, secretResponse.label,
+      field("Source", kind), responseField, valueField, bearer.label,
       note('Array source examples: /accounts/0/id or /accounts/[type="CHECKING"]/id. Use an empty pointer for the entire JSON value.'),
       btn("Apply Field Mapping", () => { try { apply(); } catch (error) { message.textContent = error.message; } }),
       message, list,
@@ -575,96 +560,6 @@
       changed();
       dialog.close();
       renderDetails();
-    }}]);
-  }
-  function openEnvironment() {
-    const environments = structuredClone(flow.environments);
-    let active = flow.activeEnvironment;
-    const panel = el("div");
-    const holder = el("div", {class:"stack"});
-    let readEnvironment;
-    let showError;
-    function draw() {
-      const env = environments.find(env => env.id === active);
-      const choices = select(environments.map(env => [env.id,env.name]), active);
-      const name = input(env.name, {maxlength:80});
-      const headers = textarea(A.pretty(env.headers), {"aria-label":"Normal headers JSON"});
-      const variables = textarea(A.pretty(env.variables), {"aria-label":"Environment variables JSON"});
-      const include = checkbox("Include browser credentials and cookies", env.credentials);
-      const stop = checkbox("Stop on Error", flow.settings.stopOnError);
-      const timeout = input(String(flow.settings.timeout), {type:"number", min:100, max:120000, step:1});
-      if (!holder.children.length) holder.append(stop.label, field("Step timeout (milliseconds)", timeout));
-      const forms = flow.documents.map(doc => {
-        const address = input(env.bases[doc.id] || "", {placeholder:"https://test.example.com/api", maxlength:2048});
-        const existing = env.auth[doc.id];
-        const authType = select([["","None"],["bearer","Bearer token"],["basic","Basic Auth"],["api-key","API key header"]], existing?.kind);
-        const authKey = input(existing?.key || "", {placeholder:"Name for the runtime secret", maxlength:80});
-        const header = input(existing?.header || "X-API-Key", {maxlength:100});
-        const authField = field("Secret name", authKey);
-        const headerField = field("Header name", header);
-        function toggle() {
-          authField.hidden = !authType.value;
-          headerField.hidden = authType.value !== "api-key";
-        }
-        authType.onchange = toggle;
-        toggle();
-        return {id:doc.id,address,authType,authKey,header,
-          element:el("details", {open:true}, [el("summary", {text:doc.name}),
-            el("div", {class:"fields"}, [field("Base URL", address), field("Authentication", authType), authField, headerField])
-          ])
-        };
-      });
-      readEnvironment = () => {
-        let headerValues, variableValues;
-        try { headerValues = A.parse(headers.value); variableValues = A.parse(variables.value); }
-        catch { throw Error("Normal headers and variables must contain valid JSON objects."); }
-        const updated = A.validateEnvironment({
-          id:env.id, name:name.value.trim(), bases:Object.fromEntries(forms.map(form => [form.id,form.address.value])),
-          headers:headerValues, variables:variableValues, credentials:include.control.checked,
-          auth:Object.fromEntries(forms.filter(form => form.authType.value).map(form => [form.id, {kind:form.authType.value,key:form.authKey.value.trim(),header:form.header.value.trim()}]))
-        }, apiIndex);
-        environments[environments.findIndex(item => item.id === env.id)] = updated;
-      };
-      choices.onchange = () => {
-        try { readEnvironment(); active = choices.value; draw(); }
-        catch (error) { choices.value = active; showError(error); }
-      };
-      const add = btn("Add Environment", () => {
-        try {
-          if (environments.length >= 20) throw Error("At most 20 environments are supported.");
-          readEnvironment();
-          const entry = A.initialEnvironment();
-          entry.name = "Environment " + (environments.length + 1);
-          environments.push(entry);
-          active = entry.id;
-          draw();
-        } catch (error) { showError(error); }
-      });
-      const remove = btn("Remove Environment", () => {
-        environments.splice(environments.findIndex(item => item.id === active), 1);
-        active = environments[0].id;
-        draw();
-      }, {disabled:environments.length < 2});
-      panel.replaceChildren(el("div", {class:"fields"}, [
-        el("div", {class:"row"}, [field("Active environment", choices), add, remove]),
-        field("Environment name", name), ...forms.map(form => form.element),
-        el("div", {class:"two"}, [field("Normal headers (JSON)", headers), field("Variables (JSON)", variables)]),
-        note("Secret values belong in the Run dialog. Headers and variables entered here are included in the flow file."),
-        include.label
-      ]));
-    }
-    draw();
-    const content = el("div", {class:"stack"}, [panel, el("hr", {class:"divider"}), holder]);
-    showError = modal("Environment", content, [{text:"Save Environment", primary:true, action:() => {
-      readEnvironment();
-      const timeout = Number(holder.querySelector("input[type=number]").value);
-      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 120000) throw Error("Timeout must be a whole number between 100 and 120000 ms.");
-      flow.environments = environments;
-      flow.activeEnvironment = active;
-      flow.settings = {timeout, stopOnError:holder.querySelector("input[type=checkbox]").checked};
-      changed();
-      dialog.close();
-      refreshControls();
     }}]);
   }
   function renderViewer() {
@@ -757,44 +652,35 @@
   }
   function render() { refreshControls(); renderLibrary(); renderCanvas(); renderDetails(); renderResults(); }
   function openRun() {
-    const snapshot = A.normalizeFlow(flow).flow;
+    const {flow:snapshot, index} = A.normalizeFlow(flow);
     const steps = A.chain(snapshot);
-    const env = snapshot.environments.find(item => item.id === snapshot.activeEnvironment);
-    const hosts = new Set();
-    const keys = new Map();
+    const getEndpoint = node => index.get(node.doc).endpoints.find(item => item.method === node.method && item.path === node.path);
+    const destinations = new Set();
     for (const node of steps) {
-      if (!env.bases[node.doc]) throw Error("Set a base URL in " + env.name + " for " + docById(node.doc).name + ".");
-      hosts.add(A.url(env.bases[node.doc]).origin);
-      const item = endpoint(node);
+      const item = getEndpoint(node);
+      if (!item.baseUrl) throw Error("No usable HTTP(S) server for " + item.method + " " + item.path + ". Check the API definition.");
+      destinations.add(item.baseUrl);
       for (const field of item.request.filter(field => field.location === "path" && field.required)) {
         if (!node.mappings.some(mapping => mapping.location === "path" && mapping.kind !== "omit" && A.pointer(mapping.path) === A.pointer(field.path))) {
           throw Error(node.method + " " + node.path + " needs a mapping for path parameter " + field.path[0] + ".");
         }
       }
-      const auth = env.auth[node.doc];
-      if (auth) keys.set(auth.key, keys.get(auth.key) || (auth.kind === "basic" ? "Basic Auth: enter username:password" : ""));
-      for (const mapping of node.mappings.filter(mapping => mapping.kind === "secret")) {
-        if (!keys.has(mapping.key)) keys.set(mapping.key, "");
-      }
     }
-    const controls = [...keys].map(([name, hint]) => {
-      const value = input("", {type:"password", autocomplete:"off", maxlength:8192});
-      return {name,value,label:field(name, value, hint && note(hint))};
-    });
-    modal("Review Run · " + env.name, el("div", {class:"fields"}, [
-      note("This will send " + steps.length + " request(s) to the following test API origins:"),
-      el("ul", {}, [...hosts].map(host => el("li", {text:host}))),
-      note("Requests can change data. Cancel and timeout do not roll back requests that the API has processed.", true),
-      ...(env.credentials ? [note("This environment includes browser credentials and cookies.", true)] : []),
-      ...controls.map(item => item.label)
+    const stop = checkbox("Stop on Error", snapshot.settings.stopOnError);
+    const timeout = input(String(snapshot.settings.timeout), {type:"number", min:100, max:120000, step:1});
+    modal("Review Run", el("div", {class:"fields"}, [
+      note("This flow will send " + steps.length + " request(s) to these API base URLs."),
+      el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
+      stop.label, field("Step timeout (milliseconds)", timeout)
     ]), [{text:"Run Flow", primary:true, action:() => {
       if (session) return;
-      const credentials = Object.create(null);
-      for (const {name,value} of controls) {
-        if (!value.value) throw Error("Enter the session secret " + name + ".");
-        credentials[name] = value.value;
+      const milliseconds = timeout.valueAsNumber;
+      if (!Number.isInteger(milliseconds) || milliseconds < 100 || milliseconds > 120000) throw Error("Timeout must be a whole number between 100 and 120000 ms.");
+      snapshot.settings = {timeout:milliseconds, stopOnError:stop.control.checked};
+      if (flow.settings.timeout !== milliseconds || flow.settings.stopOnError !== stop.control.checked) {
+        flow.settings = {...snapshot.settings};
+        changed();
       }
-      for (const {value} of controls) value.value = "";
       dialog.close();
       const run = {cancelled:false,controller:null};
       session = run;
@@ -803,25 +689,23 @@
       viewerOptions = {search:"",raw:false,expanded:true};
       notify("");
       render();
-      void A.execute(snapshot, steps, endpoint, env, credentials, run, result => {
+      void A.execute(snapshot, steps, getEndpoint, run, result => {
         report = result;
         renderResults();
       }).catch(() => notify("Execution could not finish. Available step results were retained.", true)).finally(() => {
-        for (const key of Object.keys(credentials)) delete credentials[key];
         session = null;
         render();
       });
     }}]);
   }
   $("new").onclick = () => replaceWorkspace(() => reset());
-  $("swagger").onclick = $("empty-import").onclick = () => $("swagger-file").click();
+  $("swagger").onclick = $("empty-import").onclick = handle(openSwaggerImport);
   $("import").onclick = () => $("flow-file").click();
   $("save").onclick = handle(() => {
     A.saveFlow(flow);
     dirty = false;
-    notify("Flow JSON downloaded. Enter session secrets again before running an imported flow.");
+    notify("Flow JSON downloaded.");
   });
-  $("environment").onclick = openEnvironment;
   $("configure").onclick = () => openMapping(nodeById(selected));
   $("run").onclick = handle(openRun);
   $("cancel").onclick = () => {
@@ -832,7 +716,7 @@
   };
   $("download").onclick = () => {
     if (!report || session) return;
-    modal("Download Results", note("Known secrets are masked. Review remaining business data before sharing this report.", true),
+    modal("Download Results", note("Choose a report format."),
       ["HTML","JSON","ZIP"].map(format => ({text:format,primary:format === "ZIP",action:() => {
         A.saveReport(report, format.toLowerCase());
         dialog.close();
@@ -850,50 +734,66 @@
   $("endpoint-search").oninput = renderLibrary;
   $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
   $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
-  $("swagger-file").onchange = handle(async event => {
-    const files = [...event.target.files];
-    event.target.value = "";
-    if (session || !files.length) return;
-    if (flow.documents.length + files.length > 20) throw Error("The workspace accepts up to 20 documents.");
-    if (files.reduce((sum,file) => sum + file.size, 0) > A.limits.import) throw Error("The Swagger upload batch exceeds 5 MiB.");
-    const staged = [];
-    const workspace = flow;
-    for (const file of files) {
+  function openSwaggerImport() {
+    if (flow.documents.length >= 20) throw Error("The workspace accepts up to 20 documents.");
+    const address = input("", {type:"url", placeholder:"https://api.example.com/openapi.json", maxlength:4096, required:true});
+    const status = el("p", {class:"muted", role:"status"});
+    const board = flow;
+    let loading = false;
+    async function importDocument() {
+      if (loading) return;
+      loading = true;
+      status.textContent = "Loading API document…";
       try {
-        const spec = await A.readFile(file, true);
-        const doc = {id:A.id(), name:String(spec?.info?.title || file.name).slice(0,200), spec};
+        const used = new Blob(flow.documents.map(doc => JSON.stringify(doc.spec))).size;
+        const result = await A.loadSwagger(address.value, Math.max(0, A.limits.import - used));
+        if (!address.isConnected || !dialog.open || board !== flow || session) return;
+        if (flow.documents.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
+        const size = new Blob([JSON.stringify(result.spec)]).size;
+        if (used + size > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
+        const title = result.spec?.info?.title;
+        const doc = {id:A.id(), name:(typeof title === "string" && title.trim() || new URL(result.sourceUrl).hostname).slice(0,200), ...result};
         const api = A.inspect(doc);
-        staged.push({doc,api});
-      } catch (error) { throw Error(file.name + ": " + error.message); }
+        flow.documents.push(doc);
+        apiIndex.set(doc.id, api);
+        changed();
+        dialog.close();
+        render();
+        notify(doc.name + " imported.");
+      } finally {
+        loading = false;
+        status.textContent = "";
+      }
     }
-    if (session || workspace !== flow) throw Error("The workspace changed while reading Swagger files.");
-    let bytes = 0;
-    for (const doc of [...flow.documents, ...staged.map(item => item.doc)]) bytes += new Blob([JSON.stringify(doc.spec)]).size;
-    if (bytes > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
-    for (const {doc,api} of staged) {
-      flow.documents.push(doc);
-      apiIndex.set(doc.id, api);
-      if (api.base) environment().bases[doc.id] = api.base;
-    }
-    changed();
-    render();
-    notify(staged.length + " API document(s) imported.");
-  });
+    const showError = modal("Import API URL", el("div", {class:"fields"}, [
+      field("Swagger or OpenAPI document URL", address),
+      note("Use the direct JSON or YAML document link."),
+      status
+    ]), [{text:"Import API", primary:true, action:importDocument}]);
+    address.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void importDocument().catch(showError);
+      }
+    });
+  }
   $("flow-file").onchange = handle(async event => {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file || session) return;
-    const {flow: imported, index} = A.normalizeFlow(await A.readFile(file));
+    const {flow: imported, index, removedBindings} = A.normalizeFlow(await A.readFile(file));
     replaceWorkspace(() => {
       reset(imported, index);
-      notify("Flow imported. Review the active environment before running.");
+      notify(removedBindings
+        ? "Flow imported. Reconfigure " + removedBindings + " retired field binding(s) before running."
+        : "Flow imported.");
     });
   });
   $("example").onclick = () => replaceWorkspace(() => {
     const {flow: example, index} = A.normalizeFlow(structuredClone(window.APIFlowExample));
     reset(example, index);
     changed();
-    notify("Example loaded. Set your test API base URLs before running.");
+    notify("Example loaded. Its API definitions use illustrative addresses.");
   });
   window.addEventListener("beforeunload", event => {
     if (!dirty) return;
