@@ -119,7 +119,8 @@ Object.assign(APIFlow, (() => {
       if (type || value.enum || !fields.has(key)) {
         const old = fields.get(key);
         fields.set(key, {path, type: alternative && old?.type && type && old.type !== type ? undefined : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || Array.isArray(value.type) && value.type.includes("null") || old?.nullable),
-          ...(own(value,"example") ? {example:value.example} : own(value,"default") ? {example:value.default} : own(old,"example") ? {example:old.example} : {})});
+          ...(own(value,"example") ? {example:value.example} : own(value,"default") ? {example:value.default} : own(old,"example") ? {example:old.example} : {}),
+          ...(value.format ? {format:value.format} : old?.format ? {format:old.format} : {})});
       }
       if (Array.isArray(value.allOf)) {
         for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1, alternative);
@@ -185,6 +186,10 @@ Object.assign(APIFlow, (() => {
   const jsonCompatible = value => isJson(value) || jsonRange(value);
   const jsonMedia = types => types.find(type => /^application\/json(?:\s*;|$)/i.test(type)) || types.find(isJson) || types.find(jsonRange);
   const concreteJson = type => jsonRange(type) ? "application/json" : type;
+  const formMedia = types => types.find(type => /^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(type)) || types.find(type => /^multipart\/form-data(?:\s*;|$)/i.test(type));
+  const isForm = type => Boolean(formMedia([type]));
+  const isMultipart = type => /^multipart\/form-data(?:\s*;|$)/i.test(type);
+  const requestMedia = types => jsonMedia(types) || formMedia(types);
   const declaredMedia = (local, global) => Array.isArray(local) && local.length ? local : Array.isArray(global) && global.length ? global : ["application/json"];
   function safePath(path) {
     if (typeof path !== "string" || path.length > 2048 || !path.startsWith("/") || /[?#\\\x00-\x20\x7f]/.test(path) || path.startsWith("//") || path.split("/").some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw Error("Unsupported endpoint path.");
@@ -225,33 +230,43 @@ Object.assign(APIFlow, (() => {
         const consumes = declaredMedia(operation.consumes,root.consumes);
         if (body?.content) {
           const types = Object.keys(body.content);
-          const selectedType = jsonMedia(types);
+          const selectedType = requestMedia(types);
           contentType = selectedType ? concreteJson(selectedType) : "";
           bodyRequired = Boolean(body.required);
-          if (types.some(type => !jsonCompatible(type))) warnings.add("Request bodies support JSON content types only.");
+          if (!selectedType && types.length) warnings.add("This operation has no supported JSON or form request media type.");
           if (selectedType) {
             const media = body.content[selectedType];
             request.push(...fieldsFor(root,media?.schema,warnings,"request",mediaExamples(root,media,warnings)).map(field => ({...field,location:"body"})));
+            if (!request.length) request.push({path:[],location:"body",type:isForm(contentType) ? "object" : undefined,inferred:true});
           }
         }
         for (const param of params.values()) {
           if (v2 && param.in === "body") {
-            const selectedType = jsonMedia(consumes);
+            const selectedType = requestMedia(consumes);
             contentType = selectedType ? concreteJson(selectedType) : "";
             bodyRequired = Boolean(param.required);
-            if (!contentType) warnings.add("Request bodies support JSON content types only.");
+            if (!contentType) warnings.add("This operation has no supported JSON or form request media type.");
             if (contentType) request.push(...fieldsFor(root,param.schema,warnings,"request",[param.example]).map(field => ({...field,location:"body"})));
             continue;
           }
+          if (v2 && param.in === "formData") {
+            contentType = formMedia(consumes) || "application/x-www-form-urlencoded";
+            bodyRequired ||= Boolean(param.required);
+            if (!request.some(field => field.location === "body" && !field.path.length)) request.push({location:"body",path:[],type:"object"});
+            request.push({location:"body",path:[param.name],required:Boolean(param.required),type:param.type === "file" ? "string" : param.type,
+              ...(param.type === "file" ? {format:"binary"} : {}),enum:param.enum,explode:param.collectionFormat === "multi",
+              ...(own(param,"default") ? {example:param.default} : {})});
+            continue;
+          }
           if (!["path", "query", "header"].includes(param.in)) {
-            warnings.add("Cookie and form parameters are not mapped by this MVP.");
+            warnings.add("Cookie parameters are not mapped by this MVP.");
             continue;
           }
           const shape = resolve(root, param.schema || param, warnings).value;
           if (param.style && !["form", "simple"].includes(param.style) || shape?.type === "object" || param.collectionFormat && !["csv", "multi"].includes(param.collectionFormat)) {
             warnings.add("Some parameter serialization styles need manual review.");
           }
-          request.push({location: param.in, path: [param.name], required: param.in === "path" || Boolean(param.required), type: shape?.type, enum: shape?.enum, nullable: shape?.nullable, explode: param.explode ?? (v2 ? param.collectionFormat === "multi" : !param.style || param.style === "form")});
+          request.push({location: param.in, path: [param.name], required: param.in === "path" || Boolean(param.required), type: shape?.type, enum: shape?.enum, nullable: shape?.nullable, ...(own(param,"example") ? {example:param.example} : own(shape,"example") ? {example:shape.example} : own(shape,"default") ? {example:shape.default} : {}), explode: param.explode ?? (v2 ? param.collectionFormat === "multi" : !param.style || param.style === "form")});
         }
         for (const match of path.matchAll(/\{([^{}]+)\}/g)) {
           if (!request.some(field => field.location === "path" && field.path[0] === match[1])) request.push({location: "path", path: [match[1]], required: true});
@@ -265,6 +280,7 @@ Object.assign(APIFlow, (() => {
             responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: jsonCompatible(type) ? fieldsFor(root,schema,warnings,"response",examples) : []});
           }
         }
+        if (request.some(field => field.format === "binary" || field.type === "file")) warnings.add("Binary file upload fields are visible for inspection, but file upload is not supported.");
         fieldCount += request.length + responses.reduce((count, response) => count + response.fields.length, 0);
         if (fieldCount > 50000) throw Error("The document exceeds the expanded schema field limit.");
         if (endpoints.length >= 500) throw Error("A document can contain at most 500 endpoints.");
@@ -280,5 +296,5 @@ Object.assign(APIFlow, (() => {
     }
     return {endpoints, warnings: [...warnings]};
   }
-  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect, findEndpoint, exampleFields, mergeFields};
+  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, isForm, isMultipart, safePath, inspect, findEndpoint, exampleFields, mergeFields};
 })());

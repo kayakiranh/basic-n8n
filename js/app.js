@@ -563,7 +563,7 @@
         try { return A.soapExampleFields(operation,body,false); } catch { return []; }
       }
       const fields = A.exampleFields(body);
-      return typeof body === "string" && !A.isJson(step.response.headers?.["content-type"] || "") ? [] : fields;
+      return fields;
     }
     let captured = [];
     function fillVariants() {
@@ -645,7 +645,8 @@
         left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
           const path = A.pointer(field.path);
           return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
-        }) : note("No response fields declared for this status/media type. Select another response or add a JSON/XML example."));
+        }) : [note("No response fields declared for this status/media type. Add an example, run the flow to capture its response, or map the entire response if a body is returned."),
+          draggableSource("(entire response · undocumented)","")]);
         if (!earlier.length) left.append(note("Preview only. Connect this node to a later node to map its response."));
       }
       const groups = new Map();
@@ -660,7 +661,7 @@
         schemaTree(fields, field => {
           const path = A.pointer(field.path);
           const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
-          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
+          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (field.format === "binary" ? " · file (inspection only)" : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
           button.addEventListener("dragover", event => { if (event.dataTransfer.types.includes("application/x-apiflow-mapping")) event.preventDefault(); });
           button.addEventListener("drop", event => {
             event.preventDefault();

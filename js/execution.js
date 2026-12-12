@@ -32,6 +32,26 @@ Object.assign(APIFlow, (() => {
     const names = Object.keys(headers).filter(key => /^(?:accept-charset$|accept-encoding$|access-control-request-|connection$|content-length$|cookie2?$|date$|dnt$|expect$|host$|keep-alive$|origin$|permissions-policy$|proxy-|referer$|sec-|te$|trailer$|transfer-encoding$|upgrade$|via$)/i.test(key));
     return names.length ? "The browser may discard or replace these headers: " + names.join(", ") : "";
   }
+  function wireBody(endpoint,built) {
+    if (endpoint.soap || built.body === undefined) return built.body;
+    const type = endpoint.contentType || "application/json";
+    if (!APIFlow.isForm(type)) return JSON.stringify(built.body);
+    if (!APIFlow.record(built.body)) throw Error("Form request body must be an object.");
+    const multipart = APIFlow.isMultipart(type);
+    const form = multipart ? new FormData() : new URLSearchParams();
+    for (const [name,value] of Object.entries(built.body)) {
+      const field = endpoint.request.find(field => field.location === "body" && field.path.length === 1 && field.path[0] === name);
+      if (field?.format === "binary" || field?.type === "file" || field?.type === "array" && endpoint.request.some(f => f.path[0] === name && f.format === "binary")) throw Error("Binary file upload is not supported: "+name);
+      const values = Array.isArray(value) ? value : [value];
+      const scalar = item => {
+        if (item === null || typeof item === "object") throw Error("Form fields must contain non-null scalar values: "+name);
+        return String(item);
+      };
+      if (Array.isArray(value) && !multipart && field?.explode === false) form.append(name,values.map(scalar).join(","));
+      else values.forEach(item => form.append(name,scalar(item)));
+    }
+    return multipart ? form : form.toString();
+  }
   async function execute(flow, chain, getEndpoint, session, update) {
     const responses = new Map();
     const steps = chain.map(node => {
@@ -61,14 +81,17 @@ Object.assign(APIFlow, (() => {
       try {
         const endpoint = getEndpoint(node);
         const built = APIFlow.request(node, endpoint, responses);
-        const body = endpoint.soap || built.body === undefined ? built.body : JSON.stringify(built.body);
-        const requestBytes = encoder.encode(JSON.stringify({url: built.url, headers: built.headers, body})).length;
+        const body = wireBody(endpoint,built);
+        const multipart = APIFlow.isMultipart(endpoint.contentType || "");
+        const capturedBody = multipart ? built.body : APIFlow.isForm(endpoint.contentType || "") ? body : built.body;
+        const requestBytes = encoder.encode(JSON.stringify({url: built.url, headers: built.headers, body:capturedBody})).length;
         if (requestBytes > limits.request || requestBytes > remaining) throw Error("Request exceeded the per-request or execution memory limit.");
         remaining -= requestBytes;
         const headerWarning = rawHeaderWarning(built.headers);
         step.mappings = built.mapped;
         step.warnings = [...built.warnings, ...(headerWarning ? [headerWarning] : [])];
-        step.request = {method: step.method, url: built.url, headers: built.headers, ...(body !== undefined ? {body: built.body} : {})};
+        step.request = {method: step.method, url: built.url, headers: built.headers, ...(body !== undefined ? {body: capturedBody} : {})};
+        if (multipart) step.warnings.push("Multipart report shows submitted form fields; the browser generates the wire boundary.");
         const controller = new AbortController();
         session.controller = controller;
         timer = setTimeout(() => { timedOut = true; controller.abort(); }, flow.settings.timeout);
@@ -99,6 +122,11 @@ Object.assign(APIFlow, (() => {
         } else if (!result.truncated && result.text && (jsonContent || /^\s*[\[{]/.test(result.text))) {
           try { json = parse(result.text); hasJson = true; } catch { if (jsonContent) step.warnings.push("Response JSON was malformed, unsafe, or too complex."); }
         }
+        // A non-JSON response can still be mapped as its entire raw text body.
+        if (!endpoint.soap && !result.truncated && result.text && !hasJson && !jsonContent) {
+          json = result.text;
+          hasJson = true;
+        }
         step.response.body = hasJson && !endpoint.soap ? json : result.text;
         if (result.truncated) step.warnings.push("Response exceeded the per-response or execution memory limit and was truncated.");
         responses.set(node.id, {headers, json, hasJson});
@@ -128,5 +156,5 @@ Object.assign(APIFlow, (() => {
     session.completedAt = new Date().toISOString();
     publish();
   }
-  return {limits, bodyText, execute};
+  return {limits, bodyText, execute, wireBody};
 })());

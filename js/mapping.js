@@ -245,7 +245,9 @@ Object.assign(APIFlow, (() => {
     if (errors.length && !preview) throw Object.assign(Error(errors.join(" ")), {mappings: mapped, warnings});
     if (endpoint.soap) body = APIFlow.encodeSoap({...endpoint,request:bodyFields},body,headers);
     else {
-      if (body !== undefined && !headers.has("content-type")) headers.set("content-type", endpoint.contentType || "application/json");
+      if (body !== undefined && APIFlow.isMultipart(endpoint.contentType)) {
+        if (headers.has("content-type") && !preview) throw Error("Remove the manual Content-Type header for multipart requests; the browser generates the boundary.");
+      } else if (body !== undefined && !headers.has("content-type")) headers.set("content-type", endpoint.contentType || "application/json");
       address.pathname = address.pathname.replace(/\/$/, "") + path;
     }
     address.search = query.toString();
