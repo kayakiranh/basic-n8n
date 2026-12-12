@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>APIFlow · API Workflow Studio</title>
+<link rel="stylesheet" href="css/app.css">
+<script defer src="vendor/js-yaml.min.js"></script>
+<script defer src="vendor/fflate.min.js"></script>
+<script defer src="js/swagger.js"></script>
+<script defer src="js/mapping.js"></script>
+<script defer src="js/execution.js"></script>
+<script defer src="js/files.js"></script>
+<script defer src="examples/customer-flow.js"></script>
+<script defer src="js/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark" aria-hidden="true">⇄</span><div><strong>APIFlow</strong><small>Workflow Studio</small></div></div>
+  <nav aria-label="Workspace actions">
+    <button id="new">New Flow</button><button id="swagger">Import Swagger</button><button id="import">Import Flow</button><button id="save">Save Flow</button><button id="configure" disabled>Configure Mapping</button>
+  </nav>
+  <div class="run-actions"><button id="environment">Environment</button><button id="run" class="primary run-button">Run Flow</button><button id="cancel" hidden>Cancel</button><button id="download" disabled>Download Results</button></div>
+</header>
+<div id="notice" role="status" hidden></div>
+<main>
+  <section class="workspace" aria-label="Flow workspace">
+    <aside class="library">
+      <div class="section-heading"><h2>API Library</h2><span id="api-count" class="count">0</span></div>
+      <label class="sr" for="endpoint-search">Search endpoints</label><input id="endpoint-search" type="search" placeholder="Search endpoints…">
+      <div id="endpoints" class="scroll"></div>
+    </aside>
+    <section class="designer" aria-label="Flow designer">
+      <div class="flow-head"><div><label class="sr" for="flow-name">Flow name</label><input id="flow-name" maxlength="120" value="Untitled flow"><label class="sr" for="flow-desc">Flow description</label><input id="flow-desc" maxlength="1000" placeholder="Add a description"></div><span id="node-count" class="count"></span></div>
+      <div id="viewport" tabindex="0" aria-label="Flow canvas">
+        <div id="world"><svg id="lines" width="3000" height="2200" aria-hidden="true"></svg><div id="nodes"></div></div>
+        <div id="empty" class="canvas-empty"><span class="canvas-mark" aria-hidden="true">⇄</span><h1>Build your API flow</h1><p>Import an OpenAPI document, then drag endpoints onto the canvas or select their add buttons.</p><button id="empty-import">Import Swagger</button><button id="example">Load example</button></div>
+      </div>
+      <div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-reset" title="Reset zoom">100%</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
+    </section>
+    <aside class="inspector"><div class="section-heading"><h2>Node Inspector</h2></div><div id="details" class="scroll muted">Select a node to edit its settings and field mappings.</div></aside>
+  </section>
+  <section class="results" aria-label="Execution results">
+    <div class="results-head"><h2>Execution</h2><span id="execution-summary" aria-live="polite">No run yet</span><div class="spacer"></div><button id="clear" disabled>Clear Results</button></div>
+    <div class="results-body"><div id="steps" aria-label="Execution steps"></div><div id="viewer" class="muted">Run your flow to inspect requests and responses here.</div></div>
+  </section>
+</main>
+<dialog id="dialog"><div id="dialog-body"></div></dialog>
+<input id="swagger-file" type="file" accept=".json,.yaml,.yml" multiple hidden>
+<input id="flow-file" type="file" accept=".json" hidden>
+</body>
+</html>
