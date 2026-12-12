@@ -35,7 +35,7 @@
     return {control, label:el("label", {class:"check"}, [control, name])};
   };
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
-  let session = null, report = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
+  let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
   const endpoint = node => A.findEndpoint(apiIndex,node);
   const operationLabel = (item, fallback = "") => item?.soap ? item.name : item?.path ?? fallback;
@@ -89,7 +89,7 @@
     selected = "";
     from = "";
     samples = new Map();
-    report = null;
+    report = canvasReport = null;
     currentStep = "";
     $("flow-name").value = flow.name;
     $("flow-desc").value = flow.description;
@@ -172,17 +172,51 @@
     render();
     if (!position) $("nodes").querySelector('[data-node="' + node.id + '"]').scrollIntoView({block:"nearest", inline:"nearest"});
   }
+  function canvasStatuses() {
+    return new Map((canvasReport?.steps || []).map(step => [step.id,step.status]));
+  }
   function drawLines() {
     const root = $("lines");
-    root.replaceChildren();
+    const svg = tag => document.createElementNS("http://www.w3.org/2000/svg",tag);
+    const defs = svg("defs");
+    const colors = {Pending:"#8d9bff",Running:"#ffd087",Success:"#75dfb8",Failed:"#ff7184",Skipped:"#8793a7",Cancelled:"#8793a7"};
+    for (const [status,color] of Object.entries(colors)) {
+      const marker = svg("marker");
+      for (const [key,value] of Object.entries({id:"arrow-"+status,viewBox:"0 0 10 10",refX:"9",refY:"5",markerWidth:"7",markerHeight:"7",orient:"auto",markerUnits:"strokeWidth"})) marker.setAttribute(key,value);
+      const tip = svg("polygon");
+      tip.setAttribute("points","0,0 10,5 0,10");
+      tip.setAttribute("fill",color);
+      marker.append(tip);
+      defs.append(marker);
+    }
+    root.replaceChildren(defs);
+    const statuses = canvasStatuses();
     for (const {from, to} of flow.links) {
       const start = nodeById(from), end = nodeById(to);
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      const sx = start.x + 198, sy = start.y + 64, ex = end.x + 11, ey = end.y + 64;
+      if (!start || !end) continue;
+      const path = svg("path");
+      const status = statuses.get(to) || "Pending";
+      // End outside the destination card so the arrowhead is not hidden by it.
+      const sx = start.x + 208, sy = start.y + 64, ex = end.x - 3, ey = end.y + 64;
       const bend = Math.max(65, Math.abs(sy - ey) / 2);
       path.setAttribute("d", "M" + sx + "," + sy + " C" + (sx + bend) + "," + sy + " " + (ex - bend) + "," + ey + " " + ex + "," + ey);
+      path.setAttribute("data-status",status);
+      path.setAttribute("marker-end","url(#arrow-"+status+")");
       root.append(path);
     }
+  }
+  function refreshCanvasStatuses() {
+    const statuses = canvasStatuses();
+    for (const card of $("nodes").children) {
+      const status = statuses.get(card.dataset.node) || "";
+      card.dataset.status = status;
+      const label = card.querySelector(".node-step");
+      if (label) {
+        label.textContent = status || label.dataset.step;
+        label.className = "node-step" + (status ? " "+status : "");
+      }
+    }
+    drawLines();
   }
   function connect(to) {
     if (session || !from) return;
@@ -246,7 +280,7 @@
       const card = el("article", {class:"node" + (selected === node.id ? " selected" : ""), "data-node":node.id}, [
         head, el("div", {class:"ports"}, [
           btn(incoming ? "● In" : "○ In", () => connect(node.id), {disabled:Boolean(session) || !from || incoming || from === node.id, "aria-label":"Connect to step " + (index + 1)}),
-          el("span", {text:"Step " + (index + 1)}),
+          el("span", {class:"node-step","data-step":"Step " + (index + 1),text:"Step " + (index + 1)}),
           btn(outgoing ? "Out ●" : "Out ○", () => {
             from = from === node.id ? "" : node.id;
             notify(from ? "Select an input port to connect the next step." : "");
@@ -287,13 +321,14 @@
       });
       root.append(card);
     }
-    drawLines();
+    refreshCanvasStatuses();
   }
   function renderDetails() {
     const root = $("details");
     const node = nodeById(selected);
     const item = node && endpoint(node);
     $("configure").disabled = Boolean(session) || !item;
+    $("configure").textContent = item && !A.preceding(flow,node.id).length ? "Enter Request Data" : "Configure Mapping";
     if (!node) {
       root.className = "scroll muted";
       root.textContent = "Select a node to edit its settings and field mappings.";
@@ -316,7 +351,8 @@
     root.replaceChildren(
       el("div", {class:"row"}, [methodTag(item.method), el("code", {text:item.path})]),
       el("h3", {text:item.name}), note(docById(node.doc).name),
-      btn("Edit Field Mappings", () => openMapping(node), {class:"primary", disabled:Boolean(session)}),
+      !A.preceding(flow,node.id).length ? btn("Enter Request Data", () => openRequestData(node), {class:"primary", disabled:Boolean(session)}) : null,
+      btn("Edit Field Mappings", () => openMapping(node), {class:A.preceding(flow,node.id).length ? "primary" : "", disabled:Boolean(session)}),
       note(node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
       negative.label, note("For negative tests, allow missing fields or invalid values. A usable URL is still required."),
       el("hr", {class:"divider"}),
@@ -376,6 +412,45 @@
     }
     return tree(root, "Root") || note("No matching fields.");
   }
+  function openRequestData(node) {
+    const item = endpoint(node);
+    if (!item || session || A.preceding(flow,node.id).length) return;
+    const data = A.manualRequestData(node,item);
+    const template = A.requestTemplate(item,node.requestExample || []);
+    const controls = new Map();
+    const bodyAllowed = !["GET","HEAD"].includes(item.method);
+    for (const location of ["path","query","header","body"]) {
+      if (location === "body" && !bodyAllowed) continue;
+      const initial = A.own(data,location) ? A.pretty(data[location]) : "";
+      const placeholder = A.own(template,location) ? A.pretty(template[location]) : location === "body" ? '{"field":"value"}' : "{}";
+      controls.set(location,textarea(initial,{placeholder,rows:location === "body" ? 9 : 3,maxlength:A.limits.request,spellcheck:"false"}));
+    }
+    const names = {path:"Path parameters (JSON object)",query:"Query parameters (JSON object)",header:"Request headers (JSON object)",body:item.soap ? "SOAP body fields (JSON object)" : "Request body (JSON)"};
+    const content = el("div",{class:"stack"},[
+      note("Enter actual request values for the first node. These values are saved in the flow JSON and sent when the flow runs. Leave an optional field out; a blank body means no body."),
+      note("Use JSON strings in quotes, numbers and booleans without quotes. For SOAP, enter the fields inside the WSDL body wrapper; the XML envelope is generated automatically."),
+      btn("Fill empty editors with schema template",() => {
+        for (const [location,control] of controls) {
+          if ((!control.value.trim() || location !== "body" && control.value.trim() === "{}") && A.own(template,location)) control.value = A.pretty(template[location]);
+        }
+      }),
+      ...[...controls].map(([location,control]) => field(names[location],control))
+    ]);
+    modal("Enter Request Data · "+node.method+" "+operationLabel(item),content,[{text:"Save Request Data",primary:true,action:() => {
+      const values = {path:{},query:{},header:{}};
+      for (const [location,control] of controls) {
+        if (!control.value.trim()) continue;
+        try { values[location] = A.parse(control.value); }
+        catch (error) { throw Error(names[location]+": "+error.message); }
+      }
+      const next = A.manualRequestMappings(values,item,node.requestExample || []);
+      node.mappings = next;
+      changed();
+      dialog.close();
+      renderDetails();
+      notify("Request data saved.");
+    }}]);
+  }
   function openMapping(node) {
     const item = endpoint(node);
     const earlier = A.preceding(flow, node.id);
@@ -393,7 +468,7 @@
     filter.setAttribute("aria-label", "Filter request fields");
     const location = select([["body","Body"],["path","Path"],["query","Query"],["header","Header"]]);
     const target = input("", {placeholder:"/customer/id", maxlength:1200});
-    const kind = select([["manual","Manual JSON value"],["response","Previous response"],["omit","Do not send"]]);
+    const kind = select([["manual","Manual JSON value"],...(earlier.length ? [["response","Earlier node response"]] : []),["omit","Do not send"]]);
     const sourcePath = input("", {placeholder:"/accounts/0/id", maxlength:1200});
     const sourceHeader = input("", {placeholder:"Location or X-Correlation-Id", maxlength:256});
     const value = textarea("", {placeholder:'"text", 0, false, null, [] or {}', maxlength:100000});
@@ -422,7 +497,7 @@
     message.setAttribute("role","status");
     const sourceOptions = el("div", {class:"row"}, [source, responsePart, variants, loadExample]);
     responsePart.setAttribute("aria-label","Response part");
-    source.setAttribute("aria-label", "Earlier node");
+    source.setAttribute("aria-label", "Source node (any earlier connected step)");
     variants.setAttribute("aria-label", "Response status and media type");
     const current = () => [location.value, target.value];
     const entryKey = mapping => mapping.location + "\n" + A.pointer(mapping.path);
@@ -435,8 +510,10 @@
       valueField.hidden = kind.value !== "manual";
       bearer.label.hidden = location.value !== "header" || kind.value === "omit";
     }
+    let pickedSource = false;
     function selectSource(path, header) {
       if (!earlier.length) return;
+      pickedSource = true;
       responsePart.value = header ? "header" : "body";
       if (header) sourceHeader.value = header;
       else sourcePath.value = path;
@@ -444,7 +521,7 @@
       toggleFields();
     }
     function editTarget(field, respectResponse = true) {
-      const keepResponse = respectResponse && kind.value === "response" && Boolean(source.value);
+      const keepResponse = respectResponse && pickedSource && kind.value === "response" && Boolean(source.value);
       location.value = field.location;
       target.value = A.pointer(field.path);
       const mapped = mappings.find(mapping => entryKey(mapping) === targetKey());
@@ -466,6 +543,7 @@
           fillVariants();
         }
       }
+      if (!keepResponse) pickedSource = false;
       toggleFields();
       updateTrees();
     }
@@ -597,7 +675,9 @@
     }
     function updateSummary() {
       list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
-        btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + (mapping.sourceHeader ? "header " + mapping.sourceHeader : mapping.kind), () => editTarget(mapping, false)),
+        btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + (mapping.kind === "response"
+          ? "Step "+(earlier.findIndex(entry => entry.id === mapping.source)+1)+" → "+(mapping.sourceHeader ? "header "+mapping.sourceHeader : A.pointer(mapping.sourcePath) || "(entire response)")
+          : mapping.kind), () => editTarget(mapping, false)),
         btn("Remove", () => {
           mappings.splice(mappings.indexOf(mapping), 1);
           updateSummary();
@@ -627,15 +707,24 @@
       A.validateMappings(next);
       if (next.length > 180) throw Error("A node can have at most 180 mappings.");
       mappings.splice(0, mappings.length, ...next);
+      pickedSource = false;
       message.textContent = "";
       updateSummary();
     }
-    source.onchange = () => { fillVariants(); updateTrees(); };
+    source.onchange = () => {
+      pickedSource = false;
+      sourcePath.value = sourceHeader.value = "";
+      kind.value = "manual";
+      fillVariants();
+      toggleFields();
+      updateTrees();
+    };
     responsePart.onchange = () => { if (earlier.length) kind.value = "response"; toggleFields(); updateTrees(); };
     variants.onchange = updateTrees;
     search.oninput = updateTrees;
     filter.onchange = updateTrees;
-    kind.onchange = toggleFields;
+    kind.onchange = () => { pickedSource = kind.value === "response"; toggleFields(); };
+    sourcePath.oninput = sourceHeader.oninput = () => { pickedSource = kind.value === "response"; };
     location.onchange = toggleFields;
     sampleInput.onchange = async () => {
       const file = sampleInput.files[0];
@@ -650,7 +739,7 @@
     fillVariants();
     updateSummary();
     const content = el("div", {class:"stack"}, [
-      note(earlier.length ? "Select a response field and a request target, or drag the source directly onto a target." : "Configure manual request values and inspect this operation's documented response. Connect nodes to enable response mapping."),
+      note(earlier.length ? "Choose any earlier connected node (not just the immediately previous one), then select or drag its response field onto a request target." : "Configure manual request values and inspect this operation's documented response. Connect nodes to enable response mapping."),
       el("div", {class:"row"}, [search, filter]),
       el("div", {class:"two"}, [
         el("section", {class:"stack"}, [el("h3", {text:earlier.length ? "Earlier responses" : "Current response schema (preview)"}), sourceOptions, left]),
@@ -767,6 +856,7 @@
       $("execution-summary").textContent = "No run yet";
     }
     renderViewer();
+    refreshCanvasStatuses();
   }
   function render() { refreshControls(); renderLibrary(); renderCanvas(); renderDetails(); renderResults(); }
   function openRun() {
@@ -803,13 +893,13 @@
       dialog.close();
       const run = {cancelled:false,controller:null};
       session = run;
-      report = null;
+      report = canvasReport = null;
       currentStep = "";
       viewerOptions = {search:"",raw:false,expanded:true};
       notify("");
       render();
       void A.execute(snapshot, steps, getEndpoint, run, result => {
-        report = result;
+        report = canvasReport = result;
         renderResults();
       }).catch(() => notify("Execution could not finish. Available step results were retained.", true)).finally(() => {
         session = null;
@@ -825,7 +915,12 @@
     dirty = false;
     notify("Flow JSON downloaded.");
   });
-  $("configure").onclick = () => openMapping(nodeById(selected));
+  $("configure").onclick = () => {
+    const node = nodeById(selected);
+    if (!node || session) return;
+    if (A.preceding(flow,node.id).length) openMapping(node);
+    else openRequestData(node);
+  };
   $("run").onclick = handle(openRun);
   $("cancel").onclick = () => {
     if (!session) return;
@@ -842,7 +937,7 @@
       }})));
   };
   $("clear").onclick = () => {
-    report = null;
+    report = canvasReport = null;
     currentStep = "";
     renderResults();
     refreshControls();
@@ -986,6 +1081,7 @@
     const imported = await A.importReport(file);
     if (session || workspace !== flow) return;
     report = imported;
+    canvasReport = null;
     currentStep = "";
     viewerOptions = {search:"",raw:false,expanded:true};
     renderResults();
