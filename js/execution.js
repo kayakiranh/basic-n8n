@@ -96,8 +96,8 @@ Object.assign(APIFlow, (() => {
               if (!soapError) { json = decoded.data; hasJson = true; }
             } catch (error) { soapError = error.message; }
           } else if (endpoint.soap.expectsResponse) soapError = "SOAP response body is empty.";
-        } else if (jsonContent && !result.truncated && result.text) {
-          try { json = parse(result.text); hasJson = true; } catch { step.warnings.push("Response JSON was malformed, unsafe, or too complex."); }
+        } else if (!result.truncated && result.text && (jsonContent || /^\s*[\[{]/.test(result.text))) {
+          try { json = parse(result.text); hasJson = true; } catch { if (jsonContent) step.warnings.push("Response JSON was malformed, unsafe, or too complex."); }
         }
         step.response.body = hasJson && !endpoint.soap ? json : result.text;
         if (result.truncated) step.warnings.push("Response exceeded the per-response or execution memory limit and was truncated.");

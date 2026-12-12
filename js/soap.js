@@ -55,7 +55,7 @@ Object.assign(APIFlow, (() => {
       while (schemaNode && (schemaNode.namespaceURI !== XSD || schemaNode.localName !== "schema")) schemaNode = schemaNode.parentElement;
       schemaNode ||= schema;
       const target = schemaNode.getAttribute("targetNamespace") || "";
-      const group = child(complex,XSD,"sequence") || child(complex,XSD,"all");
+      const group = child(complex,XSD,"sequence") || child(complex,XSD,"all") || child(complex,XSD,"choice");
       if (!group && complex.children.length) warnings.add("Some complex SOAP schema fields require manual mappings.");
       for (const field of children(group,XSD,"element")) {
         const ref = qname(field,"ref",target);
@@ -66,7 +66,7 @@ Object.assign(APIFlow, (() => {
         const qualified = field.getAttribute("form") || schemaNode.getAttribute("elementFormDefault");
         const fieldNs = ref?.ns ?? (qualified === "qualified" ? target : "");
         visit(referenced || field, referenced?.parentElement || schemaNode, [...path,name], fieldNs,
-          field.getAttribute("minOccurs") !== "0", ![null,"1","0"].includes(field.getAttribute("maxOccurs")), ancestors);
+          group.localName !== "choice" && field.getAttribute("minOccurs") !== "0", ![null,"1","0"].includes(field.getAttribute("maxOccurs")), ancestors);
       }
       ancestors.delete(complex);
     }
@@ -173,6 +173,43 @@ Object.assign(APIFlow, (() => {
     }
     return '<s:Envelope xmlns:s="' + soap.envelope + '" xmlns:xsi="' + XSI + '"><s:Body>' + element(local,data,[],ns) + '</s:Body></s:Envelope>';
   }
+  function soapExampleFields(endpoint, text, request) {
+    const root = xml(text);
+    const envelope = bindings.find(item => root.namespaceURI === item.envelope && root.localName === "Envelope");
+    const body = envelope ? child(root,envelope.envelope,"Body") : undefined;
+    const payload = envelope ? body?.firstElementChild : root;
+    if (!payload || body?.children.length > 1 || envelope && payload.namespaceURI === envelope.envelope && payload.localName === "Fault") {
+      throw Error("Use one SOAP body payload or a SOAP envelope containing one payload.");
+    }
+    const expected = endpoint?.soap?.requestRoot;
+    if (request && expected && (payload.localName !== expected.local || (payload.namespaceURI || "") !== expected.ns)) {
+      throw Error("The request sample must use the WSDL body element " + expected.local + ".");
+    }
+    const fields = new Map();
+    let visited = 0;
+    function visit(node,path) {
+      if (++visited > 2200 || fields.size >= 500 || path.length > 20) return;
+      const namespace = node.namespaceURI || "";
+      const type = node.children.length ? "object" : "string";
+      const key = JSON.stringify(path);
+      if (!fields.has(key)) fields.set(key,{path,type,namespace,inferred:true});
+      const groups = new Map();
+      for (const child of node.children) {
+        const name = checkKey(child.localName);
+        if (!groups.has(name)) groups.set(name,[]);
+        groups.get(name).push(child);
+      }
+      for (const [name,items] of groups) {
+        const pathToChild = [...path,name];
+        if (items.length > 1) {
+          fields.set(JSON.stringify(pathToChild),{path:pathToChild,type:"array",namespace:items[0].namespaceURI || "",inferred:true});
+          for (const item of items.slice(0,30)) visit(item,[...pathToChild,0]);
+        } else visit(items[0],pathToChild);
+      }
+    }
+    visit(payload,[]);
+    return [...fields.values()];
+  }
   function decodeSoap(endpoint, text) {
     const root = xml(text);
     const ns = endpoint.soap.envelope;
@@ -211,5 +248,5 @@ Object.assign(APIFlow, (() => {
     }
     return {data:value(payload,[],0)};
   }
-  return {inspectSoap, encodeSoap, decodeSoap};
+  return {inspectSoap, encodeSoap, decodeSoap, soapExampleFields};
 })());
