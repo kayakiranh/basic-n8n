@@ -200,5 +200,9 @@
         }
       ]
     }
-  }
+  },
+  "host": "accounts.example.invalid",
+  "schemes": [
+    "https"
+  ]
 }

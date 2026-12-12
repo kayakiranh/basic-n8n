@@ -53,5 +53,10 @@
         }
       }
     }
-  }
+  },
+  "servers": [
+    {
+      "url": "https://identity.example.invalid"
+    }
+  ]
 }
