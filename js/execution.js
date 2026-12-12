@@ -79,6 +79,7 @@ Object.assign(APIFlow, (() => {
         });
         const headers = Object.fromEntries(response.headers);
         step.response = {httpStatus: response.status, headers};
+        responses.set(node.id, {headers});
         const headerBytes = encoder.encode(JSON.stringify(headers)).length;
         remaining = Math.max(0, remaining - headerBytes);
         const result = await bodyText(response, Math.min(limits.response, remaining));
@@ -100,7 +101,7 @@ Object.assign(APIFlow, (() => {
         }
         step.response.body = hasJson && !endpoint.soap ? json : result.text;
         if (result.truncated) step.warnings.push("Response exceeded the per-response or execution memory limit and was truncated.");
-        responses.set(node.id, {json, hasJson});
+        responses.set(node.id, {headers, json, hasJson});
         step.status = response.ok && !soapError ? "Success" : "Failed";
         if (soapError || !response.ok) step.error = soapError || "HTTP " + response.status + " (technical status).";
       } catch (error) {

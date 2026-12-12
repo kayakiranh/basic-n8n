@@ -11,10 +11,15 @@ APIFlow builds and runs linear REST and SOAP flows in the browser. Import Swagge
 5. Add any required headers as mappings. For example, set the `/Authorization` header to a manual JSON string or use **Add Bearer prefix** with a token from an earlier response.
 6. Select **Run Flow** to review the base URLs and set the timeout and error behavior. **Execution** shows technical HTTP and transport outcomes, with request and response details for each step. Use **Download Results** to export HTML, JSON or ZIP. Use **Import Results** to reopen these files in **Execution** without running the flow or replacing the current canvas.
 
+## Manage API definitions
+
+Use **Update** in the API Library to fetch a definition again or replace its URL. Existing nodes and mappings stay on the canvas. If an operation disappears, its node remains visible and blocks execution until the definition is restored or the node is replaced. A failed fetch leaves the previous definition available. **Remove** deletes the API from the workspace and asks for confirmation when it is used by flow nodes.
+
 ## Mapping
 
 - Targets use JSON Pointers. An empty pointer targets the entire body. Use `/customer/id` for a nested field and `/Authorization` for an Authorization header. For a literal slash or tilde in a property name, use `~1` or `~0`.
 - Use `/accounts/0/id` or `/accounts/[first]/id` to pick the first item. Use `/accounts/[type="CHECKING"]/id` when exactly one item must match. A missing or non-unique selection is reported.
+- To map an HTTP response header, select the earlier node and **Headers**. Choose a documented or previously observed header, or type its name. Header names are case-insensitive and values map as strings. The browser must expose the header through CORS.
 - Manual inputs are JSON values. Enter `"text"` for a string. The values `null`, `false`, `0`, `""`, and an omitted field behave differently.
 - Flow JSON includes manual values and API definitions. Execution details and report exports display captured request and response values as received or sent.
 - **Allow invalid inputs** permits missing required inputs and schema type mismatches for negative testing. Required path parameters still need valid values. In **Continue on Error** mode, later steps can consume available JSON from error responses. A later step without its mapped input is skipped.

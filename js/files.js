@@ -24,9 +24,17 @@ Object.assign(APIFlow, (() => {
       result.value = mapping.value;
     }
     if (mapping.kind === "response") {
-      assert(validId(mapping.source) && Array.isArray(mapping.sourcePath) && mapping.sourcePath.every(part => typeof part === "string" || Number.isInteger(part) || record(part) && bounded(part.key, 200) && (part.value === null || ["number", "string", "boolean"].includes(typeof part.value))), "Invalid response source.");
+      assert(validId(mapping.source), "Invalid response source.");
       result.source = mapping.source;
-      result.sourcePath = parsePath(pointer(mapping.sourcePath), true);
+      if (mapping.sourceHeader !== undefined) {
+        assert(httpHeader(mapping.sourceHeader) && bounded(mapping.sourceHeader,256), "Enter a valid response header name.");
+        const name = mapping.sourceHeader.toLowerCase();
+        APIFlow.checkKey(name);
+        result.sourceHeader = name;
+      } else {
+        assert(Array.isArray(mapping.sourcePath) && mapping.sourcePath.every(part => typeof part === "string" || Number.isInteger(part) || record(part) && bounded(part.key, 200) && (part.value === null || ["number", "string", "boolean"].includes(typeof part.value))), "Invalid response body path.");
+        result.sourcePath = parsePath(pointer(mapping.sourcePath), true);
+      }
     }
     return result;
   }
@@ -45,6 +53,7 @@ Object.assign(APIFlow, (() => {
         clean.wsdl = doc.wsdl;
       } else clean.spec = doc.spec;
       if (doc.sourceUrl !== undefined) clean.sourceUrl = documentUrl(doc.sourceUrl).href;
+      if (doc.requestedUrl !== undefined) clean.requestedUrl = documentUrl(doc.requestedUrl).href;
       index.set(doc.id, inspect(clean));
       return clean;
     });
@@ -52,8 +61,10 @@ Object.assign(APIFlow, (() => {
     const nodeIds = new Set();
     const nodes = raw.nodes.map(node => {
       assert(record(node) && validId(node.id) && !nodeIds.has(node.id) && bounded(node.path, 2048) &&
-        APIFlow.findEndpoint(index,node) &&
+        index.has(node.doc) && ["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"].includes(node.method) &&
+        (node.operation === undefined || bounded(node.operation,1000) && Boolean(node.operation)) &&
         xy(node.x) && xy(node.y) && Array.isArray(node.mappings) && node.mappings.length <= 180 && typeof node.allowInvalid === "boolean", "Invalid node, endpoint or coordinate.");
+      APIFlow.safePath(node.path);
       nodeIds.add(node.id);
       const mappings = node.mappings.filter(mapping => {
         const retired = raw.schemaVersion === 1 && ["env", "secret"].includes(mapping?.kind);

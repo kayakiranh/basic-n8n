@@ -109,8 +109,10 @@ Object.assign(APIFlow, (() => {
   function lookup(mapping, responses, preview) {
     if (mapping.kind === "manual") return mapping.value;
     if (mapping.kind === "response") {
-      if (!responses.has(mapping.source) && preview) return "{response " + pointer(mapping.sourcePath) + "}";
+      if (!responses.has(mapping.source) && preview) return mapping.sourceHeader
+        ? "{response header " + mapping.sourceHeader + "}" : "{response " + pointer(mapping.sourcePath) + "}";
       const response = responses.get(mapping.source);
+      if (mapping.sourceHeader) return own(response?.headers,mapping.sourceHeader) ? response.headers[mapping.sourceHeader] : MISSING;
       if (response?.hasJson) return read(response.json, mapping.sourcePath);
     }
     return MISSING;
@@ -139,7 +141,7 @@ Object.assign(APIFlow, (() => {
       let value;
       try { value = lookup(mapping, responses, preview); } catch (error) { unavailable.push(label + ": " + error.message); continue; }
       if (value === MISSING || value === undefined) {
-        unavailable.push(label + ": the mapped input is unavailable.");
+        unavailable.push(label + (mapping.sourceHeader ? ": response header " + mapping.sourceHeader + " is unavailable." : ": the mapped input is unavailable."));
         continue;
       }
       const field = targetField(endpoint, mapping);

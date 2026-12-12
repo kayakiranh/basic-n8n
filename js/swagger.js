@@ -130,7 +130,7 @@ Object.assign(APIFlow, (() => {
     return path;
   }
   function findEndpoint(index, node) {
-    return index.get(node.doc)?.endpoints.find(item => item.path === node.path && item.method === node.method && item.operation === node.operation);
+    return index.get(node.doc)?.endpoints.find(item => item.method === node.method && (node.operation === undefined ? item.operation === undefined && item.path === node.path : item.operation === node.operation));
   }
   function inspect(doc) {
     if (typeof doc.wsdl === "string") return APIFlow.inspectSoap(doc);
@@ -196,7 +196,7 @@ Object.assign(APIFlow, (() => {
           const variants = v2 && response ? (operation.produces || root.produces || ["application/json"]).map(type => [type, response.schema]) :
             Object.entries(response?.content || {}).map(([type, part]) => [type, part?.schema]);
           for (const [type, schema] of variants.length ? variants : [["", undefined]]) {
-            responses.push({status, type, fields: isJson(type) ? schemaFields(root, schema, warnings).expand("response") : []});
+            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: isJson(type) ? schemaFields(root, schema, warnings).expand("response") : []});
           }
         }
         fieldCount += request.length + responses.reduce((count, response) => count + response.fields.length, 0);
