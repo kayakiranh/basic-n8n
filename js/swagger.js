@@ -112,11 +112,13 @@ Object.assign(APIFlow, (() => {
       if (value.oneOf || value.anyOf || value.not || value.if || value.patternProperties || value.prefixItems) {
         warnings.add("Some schema constraints require manual mapping and review.");
       }
-      const type = value.type || (value.properties ? "object" : value.items ? "array" : "");
+      const declared = Array.isArray(value.type) && value.type.filter(type => type !== "null").length === 1
+        ? value.type.find(type => type !== "null") : value.type;
+      const type = declared || (value.properties ? "object" : value.items ? "array" : "");
       const key = JSON.stringify(path);
       if (type || value.enum || !fields.has(key)) {
         const old = fields.get(key);
-        fields.set(key, {path, type: alternative ? old?.type : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || old?.nullable)});
+        fields.set(key, {path, type: alternative ? old?.type : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || Array.isArray(value.type) && value.type.includes("null") || old?.nullable)});
       }
       if (Array.isArray(value.allOf)) {
         for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1, alternative);
@@ -176,6 +178,13 @@ Object.assign(APIFlow, (() => {
     return address.href;
   }
   const isJson = value => /(?:\/|\+)json(?:\s*;|$)/i.test(value);
+  // Media ranges are legal OpenAPI content keys. The runner sends concrete JSON,
+  // never a wildcard Content-Type header. Explicit non-JSON types remain unsupported.
+  const jsonRange = value => /^(?:\*\/\*|application\/\*)(?:\s*;|$)/i.test(value);
+  const jsonCompatible = value => isJson(value) || jsonRange(value);
+  const jsonMedia = types => types.find(type => /^application\/json(?:\s*;|$)/i.test(type)) || types.find(isJson) || types.find(jsonRange);
+  const concreteJson = type => jsonRange(type) ? "application/json" : type;
+  const declaredMedia = (local, global) => Array.isArray(local) && local.length ? local : Array.isArray(global) && global.length ? global : ["application/json"];
   function safePath(path) {
     if (typeof path !== "string" || path.length > 2048 || !path.startsWith("/") || /[?#\\\x00-\x20\x7f]/.test(path) || path.startsWith("//") || path.split("/").some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw Error("Unsupported endpoint path.");
     return path;
@@ -212,20 +221,22 @@ Object.assign(APIFlow, (() => {
         let contentType = "";
         let bodyRequired = false;
         const body = resolve(root, operation.requestBody, warnings).value;
-        const consumes = operation.consumes || root.consumes;
+        const consumes = declaredMedia(operation.consumes,root.consumes);
         if (body?.content) {
           const types = Object.keys(body.content);
-          contentType = types.find(isJson) || "";
+          const selectedType = jsonMedia(types);
+          contentType = selectedType ? concreteJson(selectedType) : "";
           bodyRequired = Boolean(body.required);
-          if (types.some(type => !isJson(type))) warnings.add("Request bodies support JSON content types only.");
-          if (contentType) {
-            const media = body.content[contentType];
+          if (types.some(type => !jsonCompatible(type))) warnings.add("Request bodies support JSON content types only.");
+          if (selectedType) {
+            const media = body.content[selectedType];
             request.push(...fieldsFor(root,media?.schema,warnings,"request",mediaExamples(root,media,warnings)).map(field => ({...field,location:"body"})));
           }
         }
         for (const param of params.values()) {
           if (v2 && param.in === "body") {
-            contentType = Array.isArray(consumes) ? consumes.find(isJson) || "" : "application/json";
+            const selectedType = jsonMedia(consumes);
+            contentType = selectedType ? concreteJson(selectedType) : "";
             bodyRequired = Boolean(param.required);
             if (!contentType) warnings.add("Request bodies support JSON content types only.");
             if (contentType) request.push(...fieldsFor(root,param.schema,warnings,"request",[param.example]).map(field => ({...field,location:"body"})));
@@ -247,10 +258,10 @@ Object.assign(APIFlow, (() => {
         const responses = [];
         for (const [status, responseRef] of Object.entries(operation.responses || {})) {
           const response = resolve(root, responseRef, warnings).value;
-          const variants = v2 && response ? (operation.produces || root.produces || ["application/json"]).map(type => [type, response.schema, [response.examples?.[type]]]) :
+          const variants = v2 && response ? declaredMedia(operation.produces,root.produces).map(type => [type, response.schema, [response.examples?.[type]]]) :
             Object.entries(response?.content || {}).map(([type, part]) => [type, part?.schema, mediaExamples(root,part,warnings)]);
           for (const [type, schema, examples] of variants.length ? variants : [["", undefined]]) {
-            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: isJson(type) ? fieldsFor(root,schema,warnings,"response",examples) : []});
+            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: jsonCompatible(type) ? fieldsFor(root,schema,warnings,"response",examples) : []});
           }
         }
         fieldCount += request.length + responses.reduce((count, response) => count + response.fields.length, 0);

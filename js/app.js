@@ -383,7 +383,9 @@
     let requestExample = structuredClone(node.requestExample || []);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
-    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)]));
+    const source = select(earlier.length
+      ? earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)])
+      : [[node.id, "Current node · response preview"]], earlier.at(-1)?.id || node.id);
     const variants = select([]);
     const responsePart = select([["body","Body"],["header","Headers"]]);
     const search = input("", {type:"search", placeholder:"Search mapping fields…", "aria-label":"Search mapping fields"});
@@ -434,6 +436,7 @@
       bearer.label.hidden = location.value !== "header" || kind.value === "omit";
     }
     function selectSource(path, header) {
+      if (!earlier.length) return;
       responsePart.value = header ? "header" : "body";
       if (header) sourceHeader.value = header;
       else sourcePath.value = path;
@@ -480,17 +483,19 @@
     }
     let captured = [];
     function fillVariants() {
-      const candidate = endpoint(nodeById(source.value) || node);
-      const choices = earlier.length && candidate ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "")]) : [];
+      const selectedNode = nodeById(source.value);
+      const candidate = selectedNode && endpoint(selectedNode);
+      const choices = candidate ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "") + " · " + entry.fields.length + " fields"]) : [];
       captured = capturedFields(source.value);
       if (captured.length) choices.push(["captured","Captured response"]);
       if (samples.has(source.value)) choices.push(["sample","Added response example"]);
       variants.replaceChildren(...choices.map(([value, text]) => el("option", {value,text})));
       variants.disabled = !choices.length;
-      source.disabled = responsePart.disabled = !earlier.length;
-      loadExample.disabled = !earlier.length;
-      const usable = candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
-      if (usable >= 0 && earlier.length) variants.value = String(usable);
+      source.disabled = !earlier.length;
+      responsePart.disabled = loadExample.disabled = !candidate;
+      const successful = candidate?.responses.findIndex(response => /^2(?:\d\d|XX)$/i.test(response.status) && response.fields.length > 0) ?? -1;
+      const usable = successful >= 0 ? successful : candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
+      if (usable >= 0) variants.value = String(usable);
       else if (captured.length) variants.value = "captured";
       else if (samples.has(source.value)) variants.value = "sample";
     }
@@ -536,6 +541,7 @@
       const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
       function draggableSource(label, path, header) {
+        if (!earlier.length) return el("div", {class:"path",text:label});
         const button = btn(label, () => selectSource(path,header), {draggable:"true"});
         button.addEventListener("dragstart", event => {
           event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value,path,header}));
@@ -543,17 +549,18 @@
         });
         return button;
       }
-      if (responsePart.value === "header" && earlier.length) {
+      if (responsePart.value === "header" && sourceEndpoint) {
         const documented = sourceEndpoint?.responses.flatMap(variant => variant.headers || []) || [];
         const observed = report?.steps.find(step => step.id === source.value)?.response?.headers || {};
         const names = [...new Set([...documented,...Object.keys(observed)].map(name => name.toLowerCase()))].sort();
         left.replaceChildren(...names.filter(name => name.includes(q)).map(name => draggableSource(name,undefined,name)),
-          note("Select a header or enter its name manually. The API must expose the header to the browser."));
+          note(earlier.length ? "Select a header or enter its name manually. The API must expose the header to the browser." : "Response headers are preview-only until another node is connected."));
       } else {
         left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
           const path = A.pointer(field.path);
           return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
-        }) : note(earlier.length ? "No response fields declared. Add a response example or type a body pointer." : "Connect an earlier node to map its response. This node can use manual inputs."));
+        }) : note("No response fields declared for this status/media type. Select another response or add a JSON/XML example."));
+        if (!earlier.length) left.append(note("Preview only. Connect this node to a later node to map its response."));
       }
       const groups = new Map();
       for (const field of A.mergeFields(item.request,requestExample)) {
@@ -584,7 +591,9 @@
           return button;
         })
       ])));
-      if (!right.children.length) right.append(note("No request fields to display. Add a request example or enter a target pointer."));
+      if (!right.children.length) right.append(note(item.request.length || requestExample.length
+        ? "No request fields match the current filter."
+        : "No request fields declared. For an endpoint without input this is normal. Otherwise add a request example or enter a target pointer."));
     }
     function updateSummary() {
       list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
@@ -641,10 +650,10 @@
     fillVariants();
     updateSummary();
     const content = el("div", {class:"stack"}, [
-      note("Select a response field and a request target, or drag the source directly onto a target."),
+      note(earlier.length ? "Select a response field and a request target, or drag the source directly onto a target." : "Configure manual request values and inspect this operation's documented response. Connect nodes to enable response mapping."),
       el("div", {class:"row"}, [search, filter]),
       el("div", {class:"two"}, [
-        el("section", {class:"stack"}, [el("h3", {text:"Earlier responses"}), sourceOptions, left]),
+        el("section", {class:"stack"}, [el("h3", {text:earlier.length ? "Earlier responses" : "Current response schema (preview)"}), sourceOptions, left]),
         el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), loadRequest, right])
       ]),
       samplePanel,
