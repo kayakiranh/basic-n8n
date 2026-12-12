@@ -87,7 +87,7 @@ Object.assign(APIFlow, (() => {
     }
     return data;
   }
-  function manualRequestMappings(data) {
+  function manualRequestMappings(data, endpoint, requestExample = []) {
     const mappings = [];
     const add = (location,path,value) => mappings.push(APIFlow.normalizeMapping({location,path,kind:"manual",prefix:false,value}));
     for (const location of ["path","query","header"]) {
@@ -100,8 +100,20 @@ Object.assign(APIFlow, (() => {
         for (const [key,child] of Object.entries(value)) body(child,[...path,key]);
       } else add("body",path,value);
     }
-    if (own(data,"body")) body(data.body,[]);
-    if (mappings.length > 180) throw Error("A node can have at most 180 mappings. Use an entire-body mapping for larger requests.");
+    const parameterCount = mappings.length;
+    if (own(data,"body")) {
+      body(data.body,[]);
+      // Unknown numeric object keys and large objects must retain their exact JSON shape.
+      let matches = false;
+      if (mappings.length <= 180) {
+        try { matches = pretty(manualRequestData({mappings,requestExample},endpoint).body) === pretty(data.body); } catch { /* Use a whole-body mapping. */ }
+      }
+      if (!matches) {
+        mappings.splice(parameterCount);
+        add("body",[],data.body);
+      }
+    }
+    if (mappings.length > 180) throw Error("A node can have at most 180 mappings.");
     validateMappings(mappings);
     return mappings;
   }

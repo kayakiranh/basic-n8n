@@ -443,7 +443,7 @@
         try { values[location] = A.parse(control.value); }
         catch (error) { throw Error(names[location]+": "+error.message); }
       }
-      const next = A.manualRequestMappings(values);
+      const next = A.manualRequestMappings(values,item,node.requestExample || []);
       node.mappings = next;
       changed();
       dialog.close();
@@ -723,7 +723,8 @@
     variants.onchange = updateTrees;
     search.oninput = updateTrees;
     filter.onchange = updateTrees;
-    kind.onchange = toggleFields;
+    kind.onchange = () => { pickedSource = kind.value === "response"; toggleFields(); };
+    sourcePath.oninput = sourceHeader.oninput = () => { pickedSource = kind.value === "response"; };
     location.onchange = toggleFields;
     sampleInput.onchange = async () => {
       const file = sampleInput.files[0];
