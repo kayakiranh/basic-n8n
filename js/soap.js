@@ -125,6 +125,57 @@ Object.assign(APIFlow, (() => {
     if (shape) visit(shape,[],namespace(shape),false,false,new Set());
     return [...fields.values()];
   }
+  // Inline accessible same-origin XSD dependencies so exported flows remain self-contained.
+  async function expandSoapSchemas(text, source, maximum, signal) {
+    const root = xml(text);
+    if (root.namespaceURI !== WSDL || root.localName !== "definitions") return text;
+    const container = child(root,WSDL,"types");
+    if (!container) return text;
+    const origin = new URL(source).origin;
+    const seen = new Set(), cached = new Map(), resolved = [];
+    let bytes = new TextEncoder().encode(text).length;
+    async function visit(schema,url,depth) {
+      if (depth > 8 || signal.aborted) return;
+      for (const link of [...schema.children]) {
+        if (link.namespaceURI !== XSD || !["import","include"].includes(link.localName)) continue;
+        const location = link.getAttribute("schemaLocation");
+        if (!location) continue;
+        let address;
+        try { address = documentUrl(new URL(location,url).href); } catch { continue; }
+        if (address.origin !== origin) continue;
+        const expected = link.localName === "include" ? schema.getAttribute("targetNamespace") || "" : link.getAttribute("namespace") || "";
+        const id = JSON.stringify([address.href,expected]);
+        if (seen.has(id)) continue;
+        if (seen.size >= 24 || bytes >= maximum) return;
+        seen.add(id);
+        try {
+          let importedText = cached.get(address.href);
+          if (importedText === undefined) {
+            const response = await fetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+            if (!response.ok) continue;
+            const body = await APIFlow.bodyText(response,maximum-bytes);
+            if (body.truncated) continue;
+            importedText = body.text;
+            bytes += body.bytes;
+            cached.set(address.href,importedText);
+          }
+          const imported = xml(importedText);
+          if (imported.namespaceURI !== XSD || imported.localName !== "schema") continue;
+          const actual = imported.getAttribute("targetNamespace") || "";
+          if (actual !== expected && !(link.localName === "include" && !actual)) continue;
+          if (!actual && expected) imported.setAttribute("targetNamespace",expected);
+          await visit(imported,address.href,depth+1);
+          resolved.push(id);
+          container.append(root.ownerDocument.importNode(imported,true));
+          link.remove();
+        } catch { /* Keep the unresolved declaration so import notes remain visible. */ }
+      }
+    }
+    for (const schema of children(container,XSD,"schema")) await visit(schema,source,0);
+    if (!resolved.length) return text;
+    const expanded = new XMLSerializer().serializeToString(root);
+    return new TextEncoder().encode(expanded).length <= maximum ? expanded : text;
+  }
   function inspectSoap(doc) {
     const root = xml(doc.wsdl);
     if (root.namespaceURI !== WSDL || root.localName !== "definitions") throw Error("Expected a WSDL 1.1 SOAP document.");
@@ -312,5 +363,5 @@ Object.assign(APIFlow, (() => {
     }
     return {data:value(payload,[],0)};
   }
-  return {inspectSoap, encodeSoap, decodeSoap, soapExampleFields};
+  return {inspectSoap, encodeSoap, decodeSoap, soapExampleFields, expandSoapSchemas};
 })());

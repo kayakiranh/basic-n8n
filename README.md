@@ -32,7 +32,7 @@ Use **Update** in the API Library to fetch a definition again or replace its URL
 
 ## SOAP
 
-APIFlow reads WSDL 1.1 document/literal bindings for SOAP 1.1 and 1.2. It uses the service port address and operation action from the WSDL. Use a self-contained WSDL URL with inline definitions and schemas, such as a `?singleWsdl` URL when the service exposes one. External WSDL and XSD imports are reported in the API Library.
+APIFlow reads WSDL 1.1 document/literal bindings for SOAP 1.1 and 1.2. It uses the service port address and operation action from the WSDL. Use a self-contained WSDL URL with inline definitions and schemas, such as a `?singleWsdl` URL when the service exposes one. Same-origin XSD imports and includes are expanded when accessible through CORS, within depth, count, time and document size limits. Unresolved dependencies and external WSDL imports are reported in the API Library. Inherited complex types, nested element groups and simple-type restrictions are expanded; XML attributes and complex group ordering still require manual review.
 
 Map fields inside the SOAP body wrapper. For example, map the target `/id` to populate the `id` element inside the operation's request element. Response mappings also start inside the SOAP body wrapper. Execution shows the actual request and response XML. A SOAP Fault marks the step as failed even when the HTTP status is 200.
 

@@ -144,7 +144,12 @@ Object.assign(APIFlow, (() => {
     } finally {
       clearTimeout(timer);
     }
-    if (/^\s*</.test(text)) return {wsdl:text, sourceUrl:finalUrl};
+    if (/^\s*</.test(text)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try { return {wsdl:await APIFlow.expandSoapSchemas(text,finalUrl,maximum,controller.signal),sourceUrl:finalUrl}; }
+      finally { clearTimeout(timer); }
+    }
     let spec;
     try {
       const path = new URL(finalUrl).pathname;
