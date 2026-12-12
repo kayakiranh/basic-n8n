@@ -528,7 +528,12 @@
       if (!mapped) {
         if (!keepResponse) {
           kind.value = "manual";
-          value.value = "";
+          const documented = A.mergeFields(item.request,requestExample).find(entry => entryKey(entry) === entryKey(field)) || field;
+          const existingData = A.manualRequestData({mappings,requestExample},item);
+          const template = A.requestTemplate(item,requestExample);
+          const previous = A.read(existingData[field.location],field.path);
+          const sample = A.read(template[field.location],field.path);
+          value.value = A.pretty(previous !== A.MISSING ? previous : sample !== A.MISSING ? sample : A.fieldValue(documented));
           bearer.control.checked = false;
         }
       } else if (!keepResponse) {
@@ -619,8 +624,10 @@
       const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
       function draggableSource(label, path, header) {
-        if (!earlier.length) return el("div", {class:"path",text:label});
-        const button = btn(label, () => selectSource(path,header), {draggable:"true"});
+        if (!earlier.length) return btn(label, () => {
+          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Connect a later node to use this value as a mapping source.";
+        }, {title:"Inspect response field (preview only)"});
+        const button = btn(label, () => { selectSource(path,header); updateTrees(); }, {draggable:"true",class:pickedSource && (header ? responsePart.value === "header" && sourceHeader.value === header : responsePart.value === "body" && sourcePath.value === path) ? "chosen" : ""});
         button.addEventListener("dragstart", event => {
           event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value,path,header}));
           event.dataTransfer.effectAllowed = "copy";

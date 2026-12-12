@@ -72,12 +72,7 @@ Object.assign(APIFlow, (() => {
   function requestTemplate(endpoint, examples = []) {
     const fields = APIFlow.mergeFields(endpoint.request,examples);
     const data = {path:Object.create(null),query:Object.create(null),header:Object.create(null)};
-    const valueFor = field => {
-      if (field.enum?.length) return structuredClone(field.enum[0]);
-      const type = Array.isArray(field.type) ? field.type.find(type => type !== "null") : field.type;
-      return type === "integer" || type === "number" ? 0 : type === "boolean" ? false :
-        type === "array" ? [] : type === "object" ? {} : type === "null" ? null : "";
-    };
+    const valueFor = fieldValue;
     const bodyFields = fields.filter(field => field.location === "body");
     for (const field of fields) {
       if (field.location !== "body") data[field.location][field.path[0]] = valueFor(field);
@@ -116,6 +111,12 @@ Object.assign(APIFlow, (() => {
     if (mappings.length > 180) throw Error("A node can have at most 180 mappings.");
     validateMappings(mappings);
     return mappings;
+  }
+  function fieldValue(field) {
+    if (own(field,"example") && field.example !== null && typeValid(field.example,field.type,field.nullable)) return structuredClone(field.example);
+    if (field.enum?.length) return structuredClone(field.enum[0]);
+    const type = Array.isArray(field.type) ? field.type.find(type => type !== "null") : field.type;
+    return type === "integer" || type === "number" ? 0 : type === "boolean" ? false : type === "object" ? {} : type === "array" ? [] : type === "null" ? null : "";
   }
   function typeValid(value, type, nullable) {
     if (!type || value === null && nullable) return true;
@@ -250,5 +251,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings};
+  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue};
 })());

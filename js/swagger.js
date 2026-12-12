@@ -118,7 +118,8 @@ Object.assign(APIFlow, (() => {
       const key = JSON.stringify(path);
       if (type || value.enum || !fields.has(key)) {
         const old = fields.get(key);
-        fields.set(key, {path, type: alternative ? old?.type : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || Array.isArray(value.type) && value.type.includes("null") || old?.nullable)});
+        fields.set(key, {path, type: alternative && old?.type && type && old.type !== type ? undefined : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || Array.isArray(value.type) && value.type.includes("null") || old?.nullable),
+          ...(own(value,"example") ? {example:value.example} : own(value,"default") ? {example:value.default} : own(old,"example") ? {example:old.example} : {})});
       }
       if (Array.isArray(value.allOf)) {
         for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1, alternative);
