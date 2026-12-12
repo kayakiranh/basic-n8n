@@ -1,0 +1,904 @@
+"use strict";
+(() => {
+  const A = APIFlow;
+  const $ = id => document.getElementById(id);
+  function el(tag, options = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(options)) {
+      if (key === "text") node.textContent = value;
+      else if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else if (value !== false && value != null) node.setAttribute(key, value === true ? "" : value);
+    }
+    node.append(...children.flat().filter(item => item != null));
+    return node;
+  }
+  const btn = (text, onclick, options = {}) => el("button", {text, onclick, type:"button", ...options});
+  function field(name, control, extra) {
+    if (!control.hasAttribute("aria-label")) control.setAttribute("aria-label", name);
+    return el("label", {class:"field"}, [el("span", {text:name}), control, extra]);
+  }
+  const note = (text, warning = false) => el("p", {class:warning ? "warning" : "muted", text});
+  const input = (value = "", options = {}) => el("input", {value, ...options});
+  function textarea(value, options = {}) {
+    const control = el("textarea", options);
+    control.value = value;
+    return control;
+  }
+  function select(choices, value = "") {
+    const control = el("select", {}, choices.map(([id, label]) => el("option", {value:id, text:label})));
+    if (choices.some(item => item[0] === value)) control.value = value;
+    return control;
+  }
+  const checkbox = (name, checked) => {
+    const control = input("", {type:"checkbox", checked});
+    return {control, label:el("label", {class:"check"}, [control, name])};
+  };
+  let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
+  let session = null, report = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
+  let samples = new Map();
+  const environment = () => flow.environments.find(env => env.id === flow.activeEnvironment);
+  const endpoint = node => apiIndex.get(node.doc)?.endpoints.find(item => item.method === node.method && item.path === node.path);
+  const nodeById = id => flow.nodes.find(node => node.id === id);
+  const docById = id => flow.documents.find(doc => doc.id === id);
+  const dialog = $("dialog");
+  const methodTag = method => el("span", {class:"method", "data-method":method, text:method});
+  function notify(text, error = false) {
+    const notice = $("notice");
+    notice.textContent = text;
+    notice.className = error ? "error" : "";
+    notice.hidden = !text;
+  }
+  function changed() { dirty = true; }
+  function handle(action) {
+    return async (...args) => {
+      try { await action(...args); }
+      catch (error) { notify(error.message, true); }
+    };
+  }
+  function modal(title, content, actions = []) {
+    if (dialog.open) dialog.close();
+    const problem = el("p", {class:"warning", role:"alert", hidden:true});
+    function show(error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+    const buttons = actions.map(({text, action, primary}) => btn(text, async () => {
+      try { await action(); } catch (error) { show(error); }
+    }, {class:primary ? "primary" : ""}));
+    $("dialog-body").replaceChildren(
+      el("div", {class:"dialog-head"}, [el("h2", {id:"dialog-title", text:title}), btn("Close", () => dialog.close())]),
+      el("div", {class:"dialog-content stack"}, [content, problem]),
+      el("div", {class:"dialog-foot"}, buttons)
+    );
+    dialog.setAttribute("aria-labelledby", "dialog-title");
+    dialog.showModal();
+    return show;
+  }
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    $("dialog-body").replaceChildren();
+  });
+  function confirmAction(title, message, label, action) {
+    modal(title, note(message, true), [{text:label, primary:true, action:async () => { await action(); dialog.close(); }}]);
+  }
+  function reset(next = A.newFlow(), index = new Map()) {
+    flow = next;
+    apiIndex = index;
+    dirty = false;
+    selected = "";
+    from = "";
+    samples = new Map();
+    report = null;
+    currentStep = "";
+    $("flow-name").value = flow.name;
+    $("flow-desc").value = flow.description;
+    $("endpoint-search").value = "";
+    $("viewport").scrollTo(0, 0);
+    setZoom(1);
+    notify("");
+    render();
+  }
+  function replaceWorkspace(action) {
+    if (session) return;
+    if (!dirty) action();
+    else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
+  }
+  function refreshControls() {
+    for (const id of ["new", "swagger", "import", "save", "environment", "run", "example", "empty-import", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    $("run").disabled = Boolean(session) || !flow.nodes.length;
+    $("run").hidden = Boolean(session);
+    $("cancel").hidden = !session;
+    $("cancel").disabled = Boolean(session?.cancelled);
+    $("environment").textContent = "Environment · " + environment().name;
+    $("download").disabled = Boolean(session) || !report;
+    $("clear").disabled = Boolean(session) || !report;
+  }
+  function renderLibrary() {
+    const query = $("endpoint-search").value.toLowerCase().trim().split(/\s+/);
+    const root = $("endpoints");
+    root.replaceChildren();
+    $("api-count").textContent = flow.documents.length;
+    for (const doc of flow.documents) {
+      const api = apiIndex.get(doc.id);
+      const matches = api.endpoints.filter(item => query.every(word => item.search.includes(word)));
+      if (!matches.length && $("endpoint-search").value.trim()) continue;
+      const group = el("div", {class:"doc"}, [el("h3", {text:doc.name})]);
+      if (api.warnings.length) {
+        group.append(el("details", {class:"warning"}, [
+          el("summary", {text:api.warnings.length + " import notes"}),
+          el("ul", {}, api.warnings.map(text => el("li", {text})))
+        ]));
+      }
+      for (const item of matches) {
+        const card = el("div", {class:"endpoint", draggable:session ? null : "true", title:item.name}, [
+          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:item.path})]),
+          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + item.path, disabled:Boolean(session)})
+        ]);
+        card.addEventListener("dragstart", event => {
+          if (session) { event.preventDefault(); return; }
+          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path}));
+          event.dataTransfer.effectAllowed = "copy";
+        });
+        group.append(card);
+      }
+      if (!matches.length) group.append(note("No supported endpoints in this document."));
+      root.append(group);
+    }
+    if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Your imported Swagger and OpenAPI endpoints appear here."));
+  }
+  function addNode(doc, item, position) {
+    if (session) return;
+    if (flow.nodes.length >= A.limits.nodes) { notify("A flow can contain at most " + A.limits.nodes + " nodes.", true); return; }
+    const viewport = $("viewport");
+    const tail = selected ? nodeById(selected) : flow.nodes.at(-1);
+    const y = (tail?.y ?? -44) + 113;
+    const node = {
+      id:A.id(), doc, method:item.method, path:item.path,
+      x:Math.max(0, Math.min(2700, Math.round(position?.x ?? (tail?.x ?? viewport.scrollLeft / scale + 50)))),
+      y:Math.max(0, Math.min(2070, Math.round(position?.y ?? (y > 2000 ? viewport.scrollTop / scale + 70 : y)))),
+      mappings:[], allowInvalid:false
+    };
+    flow.nodes.push(node);
+    selected = node.id;
+    changed();
+    render();
+    if (!position) $("nodes").querySelector('[data-node="' + node.id + '"]').scrollIntoView({block:"nearest", inline:"nearest"});
+  }
+  function drawLines() {
+    const root = $("lines");
+    root.replaceChildren();
+    for (const {from, to} of flow.links) {
+      const start = nodeById(from), end = nodeById(to);
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const sx = start.x + 198, sy = start.y + 64, ex = end.x + 11, ey = end.y + 64;
+      const bend = Math.max(65, Math.abs(sy - ey) / 2);
+      path.setAttribute("d", "M" + sx + "," + sy + " C" + (sx + bend) + "," + sy + " " + (ex - bend) + "," + ey + " " + ex + "," + ey);
+      root.append(path);
+    }
+  }
+  function connect(to) {
+    if (session || !from) return;
+    if (from === to || flow.links.some(link => link.from === from || link.to === to) || A.preceding(flow, from).some(node => node.id === to)) {
+      notify("A connection would create a cycle or reuse an occupied port.", true);
+      return;
+    }
+    flow.links.push({from, to});
+    selected = to;
+    from = "";
+    changed();
+    notify("");
+    render();
+  }
+  function pruneMappings() {
+    let removed = 0;
+    for (const node of flow.nodes) {
+      const sourceIds = new Set(A.preceding(flow, node.id).map(item => item.id));
+      node.mappings = node.mappings.filter(mapping => {
+        if (mapping.kind !== "response" || sourceIds.has(mapping.source)) return true;
+        removed++;
+        return false;
+      });
+    }
+    return removed;
+  }
+  function removeConnection(node, removeNode) {
+    if (session) return;
+    confirmAction(removeNode ? "Delete node?" : "Disconnect node?", "Connections and any response mappings that become unreachable will be removed.", removeNode ? "Delete Node" : "Disconnect", () => {
+      flow.links = flow.links.filter(link => link.from !== node.id && link.to !== node.id);
+      if (removeNode) {
+        flow.nodes = flow.nodes.filter(item => item !== node);
+        samples.delete(node.id);
+        if (selected === node.id) selected = "";
+      }
+      from = "";
+      const removed = pruneMappings();
+      notify(removed ? "Removed " + removed + " unreachable response mapping(s)." : "");
+      changed();
+      render();
+    });
+  }
+  function renderCanvas() {
+    const root = $("nodes");
+    root.replaceChildren();
+    $("empty").hidden = Boolean(flow.nodes.length);
+    $("world").hidden = !flow.nodes.length;
+    $("node-count").textContent = flow.nodes.length + (flow.nodes.length === 1 ? " node" : " nodes");
+    for (const [index, node] of flow.nodes.entries()) {
+      const selectNode = () => {
+        selected = node.id;
+        for (const card of root.children) card.classList.toggle("selected", card.dataset.node === selected);
+        renderDetails();
+      };
+      const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + node.path});
+      head.append(methodTag(node.method), el("span", {class:"path", text:node.path, title:node.path}));
+      const incoming = flow.links.some(link => link.to === node.id);
+      const outgoing = flow.links.some(link => link.from === node.id);
+      const card = el("article", {class:"node" + (selected === node.id ? " selected" : ""), "data-node":node.id}, [
+        head, el("div", {class:"ports"}, [
+          btn(incoming ? "● In" : "○ In", () => connect(node.id), {disabled:Boolean(session) || !from || incoming || from === node.id, "aria-label":"Connect to step " + (index + 1)}),
+          el("span", {text:"Step " + (index + 1)}),
+          btn(outgoing ? "Out ●" : "Out ○", () => {
+            from = from === node.id ? "" : node.id;
+            notify(from ? "Select an input port to connect the next step." : "");
+            renderCanvas();
+            root.querySelector('[data-node="' + node.id + '"] .ports button:last-child').focus();
+          }, {disabled:Boolean(session) || outgoing, "aria-label":"Connect from step " + (index + 1), "aria-pressed":String(from === node.id)})
+        ])
+      ]);
+      function move(x, y) {
+        node.x = Math.max(0, Math.min(2700, Math.round(x)));
+        node.y = Math.max(0, Math.min(2070, Math.round(y)));
+        card.style.left = node.x + "px";
+        card.style.top = node.y + "px";
+      }
+      move(node.x, node.y);
+      head.addEventListener("keydown", event => {
+        const direction = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[event.key];
+        if (!direction || session) return;
+        event.preventDefault();
+        move(node.x + direction[0] * 16, node.y + direction[1] * 16);
+        drawLines();
+        changed();
+      });
+      head.addEventListener("pointerdown", event => {
+        if (session || event.button !== 0) return;
+        const {clientX, clientY, pointerId} = event;
+        const {x, y} = node;
+        head.setPointerCapture(pointerId);
+        const drag = event => {
+          const dx = event.clientX - clientX, dy = event.clientY - clientY;
+          if (Math.abs(dx) + Math.abs(dy) < 3 && node.x === x && node.y === y) return;
+          move(x + dx / scale, y + dy / scale);
+          drawLines();
+          changed();
+        };
+        head.addEventListener("pointermove", drag);
+        head.addEventListener("lostpointercapture", () => head.removeEventListener("pointermove", drag), {once:true});
+      });
+      root.append(card);
+    }
+    drawLines();
+  }
+  function renderDetails() {
+    const root = $("details");
+    const node = nodeById(selected);
+    $("configure").disabled = Boolean(session) || !node;
+    if (!node) {
+      root.className = "scroll muted";
+      root.textContent = "Select a node to edit its settings and field mappings.";
+      return;
+    }
+    const item = endpoint(node);
+    const negative = checkbox("Allow invalid inputs", node.allowInvalid);
+    negative.control.disabled = Boolean(session);
+    negative.control.onchange = () => { node.allowInvalid = negative.control.checked; changed(); };
+    root.className = "scroll stack";
+    root.replaceChildren(
+      el("div", {class:"row"}, [methodTag(item.method), el("code", {text:item.path})]),
+      el("h3", {text:item.name}), note(docById(node.doc).name),
+      btn("Edit Field Mappings", () => openMapping(node), {class:"primary", disabled:Boolean(session)}),
+      note(node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
+      negative.label, note("For negative tests, allow missing fields or invalid values. A usable URL is still required."),
+      el("hr", {class:"divider"}),
+      el("div", {class:"row"}, [
+        btn("Disconnect", () => removeConnection(node, false), {disabled:Boolean(session) || !flow.links.some(link => link.from === node.id || link.to === node.id)}),
+        btn("Delete Node", () => removeConnection(node, true), {class:"danger", disabled:Boolean(session)})
+      ]),
+      note("Use the In and Out ports to connect steps. Arrow keys move a focused node.")
+    );
+  }
+  function setZoom(next) {
+    scale = Math.min(1.7, Math.max(.45, next));
+    $("world").style.transform = "scale(" + scale + ")";
+    $("zoom-reset").textContent = Math.round(scale * 100) + "%";
+  }
+  const viewport = $("viewport");
+  viewport.addEventListener("dragover", event => {
+    if (!session && event.dataTransfer.types.includes("application/x-apiflow-endpoint")) event.preventDefault();
+  });
+  viewport.addEventListener("drop", handle(event => {
+    if (session || !event.dataTransfer.types.includes("application/x-apiflow-endpoint")) return;
+    event.preventDefault();
+    const data = A.parse(event.dataTransfer.getData("application/x-apiflow-endpoint"));
+    const item = endpoint(data);
+    if (!item) throw Error("Endpoint no longer exists.");
+    const rect = viewport.getBoundingClientRect();
+    addNode(data.doc, item, {x:(event.clientX - rect.left + viewport.scrollLeft) / scale - 104, y:(event.clientY - rect.top + viewport.scrollTop) / scale - 23});
+  }));
+  viewport.addEventListener("pointerdown", event => {
+    if (event.target !== viewport || event.button !== 0) return;
+    const {clientX, clientY, pointerId} = event;
+    const {scrollLeft, scrollTop} = viewport;
+    viewport.setPointerCapture(pointerId);
+    viewport.classList.add("panning");
+    function move(event) { viewport.scrollTo(scrollLeft + clientX - event.clientX, scrollTop + clientY - event.clientY); }
+    viewport.addEventListener("pointermove", move);
+    viewport.addEventListener("lostpointercapture", () => {
+      viewport.removeEventListener("pointermove", move);
+      viewport.classList.remove("panning");
+    }, {once:true});
+  });
+  function schemaTree(fields, renderField) {
+    const root = {children:new Map()};
+    for (const field of fields) {
+      let branch = root;
+      for (const part of field.path) {
+        if (!branch.children.has(part)) branch.children.set(part, {children:new Map()});
+        branch = branch.children.get(part);
+      }
+      branch.field = field;
+    }
+    function tree(branch, label) {
+      const current = branch.field ? renderField(branch.field, label) : null;
+      if (!branch.children.size) return current;
+      const children = [...branch.children].map(([part, child]) => tree(child, String(part)));
+      return el("details", {open:true}, [el("summary", {text:label}), current, el("div", {class:"tree-level"}, children)]);
+    }
+    return tree(root, "Root") || note("No matching fields.");
+  }
+  function sampleFields(value) {
+    const fields = [];
+    function visit(part, path) {
+      if (fields.length >= 500 || path.length > 18) return;
+      const type = Array.isArray(part) ? "array" : part === null ? "null" : typeof part;
+      fields.push({path, type});
+      if (Array.isArray(part) && part.length) visit(part[0], [...path, 0]);
+      else if (A.record(part)) for (const [key, value] of Object.entries(part)) visit(value, [...path, key]);
+    }
+    visit(value, []);
+    return fields;
+  }
+  function openMapping(node) {
+    const item = endpoint(node);
+    const earlier = A.preceding(flow, node.id);
+    const mappings = structuredClone(node.mappings);
+    const left = el("div", {class:"tree", "aria-label":"Response field tree"});
+    const right = el("div", {class:"tree", "aria-label":"Request field tree"});
+    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + entry.path]));
+    const variants = select([]);
+    const search = input("", {type:"search", placeholder:"Search mapping fields…", "aria-label":"Search mapping fields"});
+    const filter = select([["all","All request fields"],["required","Required"],["mapped","Mapped"]]);
+    filter.setAttribute("aria-label", "Filter request fields");
+    const location = select([["body","Body"],["path","Path"],["query","Query"],["header","Header"]]);
+    const target = input("", {placeholder:"/customer/id", maxlength:1200});
+    const kind = select([["manual","Manual JSON value"],["env","Environment variable"],["response","Previous response"],["secret","Session secret"],["omit","Do not send"]]);
+    const sourcePath = input("", {placeholder:"/accounts/0/id", maxlength:1200});
+    const value = textarea("", {placeholder:'"text", 0, false, null, [] or {}', maxlength:100000});
+    const key = input("", {placeholder:"Variable or secret name", maxlength:120});
+    const bearer = checkbox("Add Bearer prefix", false);
+    const secretResponse = checkbox("Mask this response value in results", false);
+    const responseField = field("Response JSON pointer", sourcePath);
+    const keyField = field("Variable or session secret name", key);
+    const valueField = field("Manual value (JSON)", value);
+    const preview = el("pre");
+    const list = el("div", {class:"mapping-list"});
+    const sampleInput = input("", {type:"file", accept:".json", hidden:true});
+    const loadExample = btn("Import response example", () => sampleInput.click());
+    const message = note("", true);
+    message.setAttribute("role","status");
+    const sourceOptions = el("div", {class:"row"}, [source, variants, loadExample, sampleInput]);
+    source.setAttribute("aria-label", "Earlier node");
+    variants.setAttribute("aria-label", "Response status and media type");
+    const current = () => [location.value, target.value];
+    const entryKey = mapping => mapping.location + "\n" + A.pointer(mapping.path);
+    const targetKey = () => current().join("\n");
+    function toggleFields() {
+      responseField.hidden = kind.value !== "response";
+      secretResponse.label.hidden = kind.value !== "response";
+      keyField.hidden = !["env","secret"].includes(kind.value);
+      valueField.hidden = kind.value !== "manual";
+      bearer.label.hidden = location.value !== "header" || !["response","secret"].includes(kind.value);
+    }
+    function selectSource(path) {
+      sourcePath.value = path;
+      if (earlier.length) kind.value = "response";
+      toggleFields();
+    }
+    function editTarget(field, respectResponse = true) {
+      const keepResponse = respectResponse && kind.value === "response" && Boolean(source.value);
+      location.value = field.location;
+      target.value = A.pointer(field.path);
+      const mapped = mappings.find(mapping => entryKey(mapping) === targetKey());
+      if (!mapped) {
+        if (!keepResponse) {
+          kind.value = A.sensitivePath(field.path) ? "secret" : "manual";
+          key.value = "";
+          value.value = "";
+          bearer.control.checked = false;
+          secretResponse.control.checked = false;
+        }
+      } else if (!keepResponse) {
+        kind.value = mapped.kind;
+        value.value = A.pretty(mapped.value) ?? "";
+        key.value = mapped.key || "";
+        bearer.control.checked = mapped.prefix;
+        secretResponse.control.checked = Boolean(mapped.sensitive);
+        if (mapped.source) {
+          source.value = mapped.source;
+          sourcePath.value = A.pointer(mapped.sourcePath);
+          fillVariants();
+        }
+      }
+      toggleFields();
+      updateTrees();
+    }
+    function fillVariants() {
+      const candidate = endpoint(nodeById(source.value) || node);
+      const choices = earlier.length ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "")]) : [];
+      if (samples.has(source.value)) choices.push(["sample","Imported JSON example"]);
+      variants.replaceChildren(...choices.map(([value, text]) => el("option", {value,text})));
+      variants.disabled = !choices.length;
+      source.disabled = !earlier.length;
+      loadExample.disabled = !earlier.length;
+    }
+    function updateTrees() {
+      const q = search.value.trim().toLowerCase();
+      const match = field => (field.location || "response").includes(q) || A.pointer(field.path).toLowerCase().includes(q);
+      const sourceNode = nodeById(source.value);
+      const sample = samples.get(source.value);
+      const variant = sourceNode && endpoint(sourceNode).responses[Number(variants.value)];
+      const sources = variants.value === "sample" ? sample : variant?.fields;
+      left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
+        const path = A.pointer(field.path);
+        const button = btn((path || "(entire response)") + (field.type ? " · " + field.type : ""), () => selectSource(path), {draggable:"true"});
+        button.addEventListener("dragstart", event => {
+          event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value, path}));
+          event.dataTransfer.effectAllowed = "copy";
+        });
+        return button;
+      }) : note(earlier.length ? "No response schema here. Import JSON or type a pointer." : "Connect an earlier node to map its response."));
+      const groups = new Map();
+      for (const field of item.request) {
+        const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
+        if (!match(field) || filter.value === "required" && !field.required || filter.value === "mapped" && !mapped) continue;
+        if (!groups.has(field.location)) groups.set(field.location, []);
+        groups.get(field.location).push(field);
+      }
+      right.replaceChildren(...[...groups].map(([location, fields]) => el("details", {open:true}, [
+        el("summary", {text:location}),
+        schemaTree(fields, field => {
+          const path = A.pointer(field.path);
+          const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
+          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
+          button.addEventListener("dragover", event => { if (event.dataTransfer.types.includes("application/x-apiflow-mapping")) event.preventDefault(); });
+          button.addEventListener("drop", event => {
+            event.preventDefault();
+            try {
+              const data = A.parse(event.dataTransfer.getData("application/x-apiflow-mapping"));
+              if (!earlier.some(node => node.id === data.source)) throw Error("Select an earlier node.");
+              source.value = data.source;
+              fillVariants();
+              selectSource(data.path);
+              editTarget(field);
+              apply();
+            } catch (error) { message.textContent = error.message; }
+          });
+          return button;
+        })
+      ])));
+      if (!right.children.length) right.append(note("No matching fields. Enter a target pointer manually."));
+    }
+    function updateSummary() {
+      list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
+        btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + mapping.kind, () => editTarget(mapping, false)),
+        btn("Remove", () => {
+          mappings.splice(mappings.indexOf(mapping), 1);
+          updateSummary();
+        }, {"aria-label":"Remove " + mapping.location + A.pointer(mapping.path)})
+      ])));
+      updateTrees();
+      try {
+        const result = A.request({...node,mappings}, item, environment(), {}, new Map(), true);
+        const auth = environment().auth?.[node.doc];
+        if (auth?.kind === "api-key") result.headers[auth.header.toLowerCase()] = "[REDACTED]";
+        preview.textContent = A.pretty(A.createRedactor().scrub({url:result.url, headers:result.headers, body:result.body, warnings:result.warnings}));
+      } catch (error) { preview.textContent = error instanceof TypeError ? "Invalid request configuration." : error.message; }
+    }
+    function apply() {
+      if (kind.value === "response" && !earlier.some(item => item.id === source.value)) throw Error("Connect an earlier response node first.");
+      const mapping = {location:location.value, path:A.parsePath(target.value), kind:kind.value, prefix:!bearer.label.hidden && bearer.control.checked};
+      if (kind.value === "manual") {
+        try { mapping.value = A.parse(value.value); } catch { throw Error("Enter a valid JSON value. Quote strings."); }
+      }
+      if (["env","secret"].includes(kind.value)) mapping.key = key.value.trim();
+      if (kind.value === "response") {
+        mapping.sensitive = secretResponse.control.checked;
+        mapping.source = source.value;
+        mapping.sourcePath = A.parsePath(sourcePath.value, true);
+      }
+      const clean = A.normalizeMapping(mapping);
+      const existing = mappings.findIndex(mapping => entryKey(mapping) === entryKey(clean));
+      const next = mappings.filter((_, index) => index !== existing);
+      next.push(clean);
+      A.validateMappings(next);
+      if (next.length > 180) throw Error("A node can have at most 180 mappings.");
+      mappings.splice(0, mappings.length, ...next);
+      message.textContent = "";
+      updateSummary();
+    }
+    source.onchange = () => { fillVariants(); updateTrees(); };
+    variants.onchange = updateTrees;
+    search.oninput = updateTrees;
+    filter.onchange = updateTrees;
+    kind.onchange = toggleFields;
+    location.onchange = toggleFields;
+    sampleInput.onchange = async () => {
+      const file = sampleInput.files[0];
+      sampleInput.value = "";
+      try {
+        samples.set(source.value, sampleFields(await A.readFile(file)));
+        fillVariants();
+        variants.value = "sample";
+        updateTrees();
+      } catch (error) { message.textContent = "Invalid response example: " + error.message; }
+    };
+    toggleFields();
+    fillVariants();
+    updateSummary();
+    const content = el("div", {class:"stack"}, [
+      note("Select a response field and a request target, or drag the source directly onto a target."),
+      el("div", {class:"row"}, [search, filter]),
+      el("div", {class:"two"}, [
+        el("section", {class:"stack"}, [el("h3", {text:"Earlier responses"}), sourceOptions, left]),
+        el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), right])
+      ]),
+      el("div", {class:"two"}, [field("Target location", location), field("Target JSON pointer", target)]),
+      field("Source", kind), responseField, keyField, valueField, bearer.label, secretResponse.label,
+      note('Array source examples: /accounts/0/id or /accounts/[type="CHECKING"]/id. Use an empty pointer for the entire JSON value.'),
+      btn("Apply Field Mapping", () => { try { apply(); } catch (error) { message.textContent = error.message; } }),
+      message, list,
+      el("details", {}, [el("summary", {text:"Request preview"}), preview])
+    ]);
+    modal("Configure Mapping · " + node.method + " " + node.path, content, [{text:"Save Mappings", primary:true, action:() => {
+      node.mappings = mappings;
+      changed();
+      dialog.close();
+      renderDetails();
+    }}]);
+  }
+  function openEnvironment() {
+    const environments = structuredClone(flow.environments);
+    let active = flow.activeEnvironment;
+    const panel = el("div");
+    const holder = el("div", {class:"stack"});
+    let readEnvironment;
+    let showError;
+    function draw() {
+      const env = environments.find(env => env.id === active);
+      const choices = select(environments.map(env => [env.id,env.name]), active);
+      const name = input(env.name, {maxlength:80});
+      const headers = textarea(A.pretty(env.headers), {"aria-label":"Normal headers JSON"});
+      const variables = textarea(A.pretty(env.variables), {"aria-label":"Environment variables JSON"});
+      const include = checkbox("Include browser credentials and cookies", env.credentials);
+      const stop = checkbox("Stop on Error", flow.settings.stopOnError);
+      const timeout = input(String(flow.settings.timeout), {type:"number", min:100, max:120000, step:1});
+      if (!holder.children.length) holder.append(stop.label, field("Step timeout (milliseconds)", timeout));
+      const forms = flow.documents.map(doc => {
+        const address = input(env.bases[doc.id] || "", {placeholder:"https://test.example.com/api", maxlength:2048});
+        const existing = env.auth[doc.id];
+        const authType = select([["","None"],["bearer","Bearer token"],["basic","Basic Auth"],["api-key","API key header"]], existing?.kind);
+        const authKey = input(existing?.key || "", {placeholder:"Name for the runtime secret", maxlength:80});
+        const header = input(existing?.header || "X-API-Key", {maxlength:100});
+        const authField = field("Secret name", authKey);
+        const headerField = field("Header name", header);
+        function toggle() {
+          authField.hidden = !authType.value;
+          headerField.hidden = authType.value !== "api-key";
+        }
+        authType.onchange = toggle;
+        toggle();
+        return {id:doc.id,address,authType,authKey,header,
+          element:el("details", {open:true}, [el("summary", {text:doc.name}),
+            el("div", {class:"fields"}, [field("Base URL", address), field("Authentication", authType), authField, headerField])
+          ])
+        };
+      });
+      readEnvironment = () => {
+        let headerValues, variableValues;
+        try { headerValues = A.parse(headers.value); variableValues = A.parse(variables.value); }
+        catch { throw Error("Normal headers and variables must contain valid JSON objects."); }
+        const updated = A.validateEnvironment({
+          id:env.id, name:name.value.trim(), bases:Object.fromEntries(forms.map(form => [form.id,form.address.value])),
+          headers:headerValues, variables:variableValues, credentials:include.control.checked,
+          auth:Object.fromEntries(forms.filter(form => form.authType.value).map(form => [form.id, {kind:form.authType.value,key:form.authKey.value.trim(),header:form.header.value.trim()}]))
+        }, apiIndex);
+        environments[environments.findIndex(item => item.id === env.id)] = updated;
+      };
+      choices.onchange = () => {
+        try { readEnvironment(); active = choices.value; draw(); }
+        catch (error) { choices.value = active; showError(error); }
+      };
+      const add = btn("Add Environment", () => {
+        try {
+          if (environments.length >= 20) throw Error("At most 20 environments are supported.");
+          readEnvironment();
+          const entry = A.initialEnvironment();
+          entry.name = "Environment " + (environments.length + 1);
+          environments.push(entry);
+          active = entry.id;
+          draw();
+        } catch (error) { showError(error); }
+      });
+      const remove = btn("Remove Environment", () => {
+        environments.splice(environments.findIndex(item => item.id === active), 1);
+        active = environments[0].id;
+        draw();
+      }, {disabled:environments.length < 2});
+      panel.replaceChildren(el("div", {class:"fields"}, [
+        el("div", {class:"row"}, [field("Active environment", choices), add, remove]),
+        field("Environment name", name), ...forms.map(form => form.element),
+        el("div", {class:"two"}, [field("Normal headers (JSON)", headers), field("Variables (JSON)", variables)]),
+        note("Secret values belong in the Run dialog. Headers and variables entered here are included in the flow file."),
+        include.label
+      ]));
+    }
+    draw();
+    const content = el("div", {class:"stack"}, [panel, el("hr", {class:"divider"}), holder]);
+    showError = modal("Environment", content, [{text:"Save Environment", primary:true, action:() => {
+      readEnvironment();
+      const timeout = Number(holder.querySelector("input[type=number]").value);
+      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 120000) throw Error("Timeout must be a whole number between 100 and 120000 ms.");
+      flow.environments = environments;
+      flow.activeEnvironment = active;
+      flow.settings = {timeout, stopOnError:holder.querySelector("input[type=checkbox]").checked};
+      changed();
+      dialog.close();
+      refreshControls();
+    }}]);
+  }
+  function renderViewer() {
+    const root = $("viewer");
+    const step = report?.steps.find(step => step.id === currentStep);
+    if (!step) {
+      root.className = "muted";
+      root.textContent = "Run your flow to inspect requests and responses here.";
+      return;
+    }
+    root.className = "stack";
+    const search = input(viewerOptions.search, {type:"search", placeholder:"Find in details…", "aria-label":"Search execution details"});
+    const mode = btn(viewerOptions.raw ? "Pretty JSON" : "Raw JSON", () => { viewerOptions.raw = !viewerOptions.raw; renderViewer(); });
+    const expand = btn(viewerOptions.expanded ? "Collapse All" : "Expand All", () => {
+      viewerOptions.expanded = !viewerOptions.expanded;
+      renderViewer();
+    });
+    const formatted = value => viewerOptions.raw ? JSON.stringify(value) : A.pretty(value);
+    const payload = el("div", {class:"stack"});
+    const copy = btn("Copy Details", handle(async () => {
+      const value = formatted(step);
+      if (navigator.clipboard) {
+        try { await navigator.clipboard.writeText(value); notify("Execution details copied."); return; }
+        catch { /* File URLs may not have clipboard permission. */ }
+      }
+      const content = textarea(value, {readonly:true, rows:12, "aria-label":"Copy execution details"});
+      content.style.width = "100%";
+      modal("Copy execution details", content);
+      content.select();
+    }));
+    const blocks = [];
+    for (const [label, value] of [["Request",step.request],["Response",step.response],["Mappings",step.mappings],["Warnings",step.warnings]]) {
+      if (value === undefined || Array.isArray(value) && value.length === 0) continue;
+      const text = formatted(value);
+      const pre = el("pre", {text});
+      const details = el("details", {open:viewerOptions.expanded}, [el("summary", {text:label}),pre]);
+      payload.append(details);
+      blocks.push({text,pre,details});
+    }
+    function highlight() {
+      const query = search.value.toLowerCase();
+      for (const {text, pre, details} of blocks) {
+        const textLower = text.toLowerCase();
+        let cursor = 0, found = query ? textLower.indexOf(query) : -1, count = 0;
+        const pieces = [];
+        details.hidden = Boolean(query) && found === -1;
+        while (found !== -1 && count < 250) {
+          pieces.push(text.slice(cursor, found), el("mark", {text:text.slice(found, found + query.length)}));
+          cursor = found + query.length;
+          found = textLower.indexOf(query, cursor);
+          count++;
+        }
+        pre.replaceChildren(...pieces, text.slice(cursor));
+      }
+    }
+    search.oninput = () => { viewerOptions.search = search.value; highlight(); };
+    root.replaceChildren(
+      el("div", {class:"row"}, [methodTag(step.method), el("code", {text:step.path}), el("strong", {class:step.status,text:step.status}), step.response ? el("span", {text:"HTTP " + step.response.httpStatus}) : null, Number.isFinite(step.milliseconds) ? el("span", {text:step.milliseconds + " ms"}) : null]),
+      step.error ? note(step.error, true) : "",
+      el("div", {class:"row"}, [search,mode,expand,copy]),
+      payload
+    );
+    highlight();
+  }
+  function renderResults() {
+    const root = $("steps");
+    root.replaceChildren();
+    if (report) {
+      if (!report.steps.some(step => step.id === currentStep)) currentStep = report.steps[0]?.id;
+      root.append(...report.steps.map((step, index) => btn("", () => {
+        currentStep = step.id;
+        renderResults();
+        [...root.children][index]?.focus();
+      }, {class:"step" + (step.id === currentStep ? " active" : ""), "aria-pressed":String(step.id === currentStep)})));
+      report.steps.forEach((step, index) => root.children[index].append(
+        el("span", {text:(index + 1) + ". " + step.method + " " + step.path}),
+        el("span", {class:step.status,text:step.status})
+      ));
+      const completed = report.steps.filter(step => !["Pending","Running"].includes(step.status));
+      const failures = completed.filter(step => step.status === "Failed").length;
+      const skipped = completed.filter(step => step.status === "Skipped").length;
+      const cancelled = completed.filter(step => step.status === "Cancelled").length;
+      $("execution-summary").textContent = completed.length + "/" + report.steps.length + " finished" +
+        (failures ? " · " + failures + " failed" : "") + (skipped ? " · " + skipped + " skipped" : "") + (cancelled ? " · " + cancelled + " cancelled" : "");
+    } else {
+      root.append(note("Steps appear here during execution."));
+      $("execution-summary").textContent = "No run yet";
+    }
+    renderViewer();
+  }
+  function render() { refreshControls(); renderLibrary(); renderCanvas(); renderDetails(); renderResults(); }
+  function openRun() {
+    const snapshot = A.normalizeFlow(flow).flow;
+    const steps = A.chain(snapshot);
+    const env = snapshot.environments.find(item => item.id === snapshot.activeEnvironment);
+    const hosts = new Set();
+    const keys = new Map();
+    for (const node of steps) {
+      if (!env.bases[node.doc]) throw Error("Set a base URL in " + env.name + " for " + docById(node.doc).name + ".");
+      hosts.add(A.url(env.bases[node.doc]).origin);
+      const item = endpoint(node);
+      for (const field of item.request.filter(field => field.location === "path" && field.required)) {
+        if (!node.mappings.some(mapping => mapping.location === "path" && mapping.kind !== "omit" && A.pointer(mapping.path) === A.pointer(field.path))) {
+          throw Error(node.method + " " + node.path + " needs a mapping for path parameter " + field.path[0] + ".");
+        }
+      }
+      const auth = env.auth[node.doc];
+      if (auth) keys.set(auth.key, keys.get(auth.key) || (auth.kind === "basic" ? "Basic Auth: enter username:password" : ""));
+      for (const mapping of node.mappings.filter(mapping => mapping.kind === "secret")) {
+        if (!keys.has(mapping.key)) keys.set(mapping.key, "");
+      }
+    }
+    const controls = [...keys].map(([name, hint]) => {
+      const value = input("", {type:"password", autocomplete:"off", maxlength:8192});
+      return {name,value,label:field(name, value, hint && note(hint))};
+    });
+    modal("Review Run · " + env.name, el("div", {class:"fields"}, [
+      note("This will send " + steps.length + " request(s) to the following test API origins:"),
+      el("ul", {}, [...hosts].map(host => el("li", {text:host}))),
+      note("Requests can change data. Cancel and timeout do not roll back requests that the API has processed.", true),
+      ...(env.credentials ? [note("This environment includes browser credentials and cookies.", true)] : []),
+      ...controls.map(item => item.label)
+    ]), [{text:"Run Flow", primary:true, action:() => {
+      if (session) return;
+      const credentials = Object.create(null);
+      for (const {name,value} of controls) {
+        if (!value.value) throw Error("Enter the session secret " + name + ".");
+        credentials[name] = value.value;
+      }
+      for (const {value} of controls) value.value = "";
+      dialog.close();
+      const run = {cancelled:false,controller:null};
+      session = run;
+      report = null;
+      currentStep = "";
+      viewerOptions = {search:"",raw:false,expanded:true};
+      notify("");
+      render();
+      void A.execute(snapshot, steps, endpoint, env, credentials, run, result => {
+        report = result;
+        renderResults();
+      }).catch(() => notify("Execution could not finish. Available step results were retained.", true)).finally(() => {
+        for (const key of Object.keys(credentials)) delete credentials[key];
+        session = null;
+        render();
+      });
+    }}]);
+  }
+  $("new").onclick = () => replaceWorkspace(() => reset());
+  $("swagger").onclick = $("empty-import").onclick = () => $("swagger-file").click();
+  $("import").onclick = () => $("flow-file").click();
+  $("save").onclick = handle(() => {
+    A.saveFlow(flow);
+    dirty = false;
+    notify("Flow JSON downloaded. Enter session secrets again before running an imported flow.");
+  });
+  $("environment").onclick = openEnvironment;
+  $("configure").onclick = () => openMapping(nodeById(selected));
+  $("run").onclick = handle(openRun);
+  $("cancel").onclick = () => {
+    if (!session) return;
+    session.cancelled = true;
+    session.controller?.abort();
+    refreshControls();
+  };
+  $("download").onclick = () => {
+    if (!report || session) return;
+    modal("Download Results", note("Known secrets are masked. Review remaining business data before sharing this report.", true),
+      ["HTML","JSON","ZIP"].map(format => ({text:format,primary:format === "ZIP",action:() => {
+        A.saveReport(report, format.toLowerCase());
+        dialog.close();
+      }})));
+  };
+  $("clear").onclick = () => {
+    report = null;
+    currentStep = "";
+    renderResults();
+    refreshControls();
+  };
+  $("zoom-in").onclick = () => setZoom(scale + .15);
+  $("zoom-out").onclick = () => setZoom(scale - .15);
+  $("zoom-reset").onclick = () => setZoom(1);
+  $("endpoint-search").oninput = renderLibrary;
+  $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
+  $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
+  $("swagger-file").onchange = handle(async event => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (session || !files.length) return;
+    if (flow.documents.length + files.length > 20) throw Error("The workspace accepts up to 20 documents.");
+    if (files.reduce((sum,file) => sum + file.size, 0) > A.limits.import) throw Error("The Swagger upload batch exceeds 5 MiB.");
+    const staged = [];
+    const workspace = flow;
+    for (const file of files) {
+      try {
+        const spec = await A.readFile(file, true);
+        const doc = {id:A.id(), name:String(spec?.info?.title || file.name).slice(0,200), spec};
+        const api = A.inspect(doc);
+        staged.push({doc,api});
+      } catch (error) { throw Error(file.name + ": " + error.message); }
+    }
+    if (session || workspace !== flow) throw Error("The workspace changed while reading Swagger files.");
+    let bytes = 0;
+    for (const doc of [...flow.documents, ...staged.map(item => item.doc)]) bytes += new Blob([JSON.stringify(doc.spec)]).size;
+    if (bytes > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
+    for (const {doc,api} of staged) {
+      flow.documents.push(doc);
+      apiIndex.set(doc.id, api);
+      if (api.base) environment().bases[doc.id] = api.base;
+    }
+    changed();
+    render();
+    notify(staged.length + " API document(s) imported.");
+  });
+  $("flow-file").onchange = handle(async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || session) return;
+    const {flow: imported, index} = A.normalizeFlow(await A.readFile(file));
+    replaceWorkspace(() => {
+      reset(imported, index);
+      notify("Flow imported. Review the active environment before running.");
+    });
+  });
+  $("example").onclick = () => replaceWorkspace(() => {
+    const {flow: example, index} = A.normalizeFlow(structuredClone(window.APIFlowExample));
+    reset(example, index);
+    changed();
+    notify("Example loaded. Set your test API base URLs before running.");
+  });
+  window.addEventListener("beforeunload", event => {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
+  render();
+})();

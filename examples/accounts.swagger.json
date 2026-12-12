@@ -1,0 +1,204 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Example Accounts API",
+    "version": "1.0.0"
+  },
+  "produces": [
+    "application/json"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "paths": {
+    "/customers/{customerId}/accounts": {
+      "get": {
+        "summary": "List customer accounts",
+        "parameters": [
+          {
+            "name": "customerId",
+            "in": "path",
+            "required": true,
+            "type": "integer"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accounts",
+            "schema": {
+              "$ref": "#/definitions/AccountList"
+            }
+          }
+        }
+      }
+    },
+    "/transfers": {
+      "post": {
+        "summary": "Create transfer in test",
+        "parameters": [
+          {
+            "name": "payload",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/Transfer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Accepted",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "accepted": {
+                  "type": "boolean"
+                }
+              },
+              "required": []
+            }
+          },
+          "400": {
+            "description": "Rejected"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "AccountList": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "accountNo": {
+                "type": "string"
+              }
+            },
+            "required": []
+          }
+        }
+      },
+      "required": []
+    },
+    "Transfer": {
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "object",
+              "properties": {
+                "accountNo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "accountNo"
+              ]
+            }
+          },
+          "required": [
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "type": "number"
+            },
+            "metadata": {
+              "type": "object",
+              "properties": {
+                "urgent": {
+                  "type": "boolean"
+                },
+                "reference": {
+                  "type": "string",
+                  "x-nullable": true
+                }
+              },
+              "required": []
+            },
+            "optional1": {
+              "type": "string"
+            },
+            "optional2": {
+              "type": "string"
+            },
+            "optional3": {
+              "type": "string"
+            },
+            "optional4": {
+              "type": "string"
+            },
+            "optional5": {
+              "type": "string"
+            },
+            "optional6": {
+              "type": "string"
+            },
+            "optional7": {
+              "type": "string"
+            },
+            "optional8": {
+              "type": "string"
+            },
+            "optional9": {
+              "type": "string"
+            },
+            "optional10": {
+              "type": "string"
+            },
+            "optional11": {
+              "type": "string"
+            },
+            "optional12": {
+              "type": "string"
+            },
+            "optional13": {
+              "type": "string"
+            },
+            "optional14": {
+              "type": "string"
+            },
+            "optional15": {
+              "type": "string"
+            },
+            "optional16": {
+              "type": "string"
+            },
+            "optional17": {
+              "type": "string"
+            },
+            "optional18": {
+              "type": "string"
+            },
+            "optional19": {
+              "type": "string"
+            },
+            "optional20": {
+              "type": "string"
+            },
+            "optional21": {
+              "type": "string"
+            },
+            "optional22": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "amount"
+          ]
+        }
+      ]
+    }
+  }
+}
