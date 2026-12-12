@@ -12,11 +12,11 @@ Object.assign(APIFlow, (() => {
   const child = (node, namespace, name) => children(node, namespace, name)[0];
   const nameOf = node => node?.getAttribute("name");
   const xmlName = name => typeof name === "string" && /^[A-Za-z_][\w.-]*$/.test(name);
-  const split = path => path.join("/");
+  const split = path => JSON.stringify(path.map(String));
   function xml(text) {
     if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw Error("XML declarations for DTDs and entities are unsupported.");
     const doc = new DOMParser().parseFromString(text, "application/xml");
-    if (doc.getElementsByTagNameNS("http://www.mozilla.org/newlayout/xml/parsererror.xml", "parsererror").length) throw Error("Invalid XML document.");
+    if (doc.documentElement?.localName === "parsererror" || doc.getElementsByTagNameNS("http://www.mozilla.org/newlayout/xml/parsererror.xml", "parsererror").length) throw Error("Invalid XML document.");
     return doc.documentElement;
   }
   function qname(node, attr, fallback = "") {
@@ -34,44 +34,96 @@ Object.assign(APIFlow, (() => {
     ...["integer","int","long","short","byte","nonNegativeInteger","positiveInteger","unsignedInt","unsignedShort","unsignedByte","unsignedLong","negativeInteger","nonPositiveInteger"].map(type => [type,"integer"]),
     ...["decimal","float","double"].map(type => [type,"number"]), ["boolean","boolean"]
   ]);
-  function bodyFields(shape, globals, types, warnings) {
-    const fields = [];
-    function visit(element, schema, path, namespace, required, repeated, ancestors) {
-      if (path.length > 28 || fields.length >= 1500) { warnings.add("Some nested SOAP fields were omitted."); return; }
-      const typeName = qname(element,"type");
-      const type = typeName?.ns === XSD ? typeMap.get(typeName.local) || "string" : undefined;
-      const complex = child(element,XSD,"complexType") || types.get(key(typeName));
-      const nullable = ["true","1"].includes(element.getAttribute("nillable"));
-      if (repeated) {
-        fields.push({path,location:"body",type:"array",required,namespace});
-        path = [...path,0];
-        required = false;
+  function bodyFields(shape, globals, types, groups, warnings) {
+    const fields = new Map();
+    let visits = 0;
+    const owner = node => {
+      while (node && (node.namespaceURI !== XSD || node.localName !== "schema")) node = node.parentElement;
+      return node;
+    };
+    const namespace = node => owner(node)?.getAttribute("targetNamespace") || "";
+    function reference(node,attr,table) {
+      const name = qname(node,attr,namespace(node));
+      if (name && name.ns !== XSD && !table.has(key(name)) && !node.getAttribute(attr)?.includes(":")) return {local:name.local,ns:namespace(node)};
+      return name;
+    }
+    function convert(value,type) {
+      if (type === "boolean" && /^(true|false|1|0)$/.test(value)) return ["true","1"].includes(value);
+      if (["integer","number"].includes(type) && value.trim() && Number.isFinite(Number(value))) return Number(value);
+      return value;
+    }
+    function scalar(name,inline,seen = new Set()) {
+      if (name?.ns === XSD) return {type:typeMap.get(name.local) || (name.local === "anyType" ? undefined : "string")};
+      const simple = inline || types.get(key(name));
+      if (!simple || simple.localName !== "simpleType" || seen.has(simple)) return {};
+      seen.add(simple);
+      const restriction = child(simple,XSD,"restriction");
+      if (!restriction) return {type:"string"};
+      const base = scalar(reference(restriction,"base",types),child(restriction,XSD,"simpleType"),seen);
+      const values = children(restriction,XSD,"enumeration").map(node => convert(node.getAttribute("value"),base.type));
+      return {...base,type:base.type || "string",...(values.length ? {enum:values} : {})};
+    }
+    function add(path,meta) {
+      const id = split(path), old = fields.get(id);
+      fields.set(id,{...old,...meta,path,location:"body",required:Boolean(old?.required || meta.required)});
+    }
+    const repeated = node => ![null,"1","0"].includes(node.getAttribute("maxOccurs"));
+    function walk(group,path,required,ancestors,many = false) {
+      if (!group || ++visits > 3500 || ancestors.has(group) || ancestors.size > 40) return;
+      const next = new Set([...ancestors,group]);
+      const mandatory = required && group.getAttribute("minOccurs") !== "0" && group.localName !== "choice";
+      many ||= repeated(group);
+      if (group.localName === "group" && group.hasAttribute("ref")) {
+        const target = groups.get(key(reference(group,"ref",groups)));
+        if (target) walk(target,path,mandatory,next,many);
+        else warnings.add("A SOAP model group reference could not be resolved.");
+        return;
       }
-      fields.push({path,location:"body",type:complex ? "object" : type,required,namespace,nullable});
-      if (!complex) return;
-      if (ancestors.has(complex)) { warnings.add("A recursive SOAP schema was truncated."); return; }
-      ancestors.add(complex);
-      let schemaNode = complex;
-      while (schemaNode && (schemaNode.namespaceURI !== XSD || schemaNode.localName !== "schema")) schemaNode = schemaNode.parentElement;
-      schemaNode ||= schema;
-      const target = schemaNode.getAttribute("targetNamespace") || "";
-      const group = child(complex,XSD,"sequence") || child(complex,XSD,"all") || child(complex,XSD,"choice");
-      if (!group && complex.children.length) warnings.add("Some complex SOAP schema fields require manual mappings.");
-      for (const field of children(group,XSD,"element")) {
-        const ref = qname(field,"ref",target);
-        const referenced = globals.get(key(ref));
+      for (const field of group.children) {
+        if (field.namespaceURI !== XSD || field.getAttribute("maxOccurs") === "0") continue;
+        if (["sequence","all","choice","group"].includes(field.localName)) { walk(field,path,mandatory,next,many); continue; }
+        if (field.localName !== "element") continue;
+        const ref = reference(field,"ref",globals), referenced = globals.get(key(ref));
         const name = nameOf(field) || ref?.local;
         if (!xmlName(name)) continue;
         checkKey(name);
-        const qualified = field.getAttribute("form") || schemaNode.getAttribute("elementFormDefault");
-        const fieldNs = ref?.ns ?? (qualified === "qualified" ? target : "");
-        visit(referenced || field, referenced?.parentElement || schemaNode, [...path,name], fieldNs,
-          group.localName !== "choice" && field.getAttribute("minOccurs") !== "0", ![null,"1","0"].includes(field.getAttribute("maxOccurs")), ancestors);
+        const qualified = field.getAttribute("form") || owner(field)?.getAttribute("elementFormDefault");
+        const ns = ref?.ns ?? (qualified === "qualified" ? namespace(field) : "");
+        if (ref && !referenced) warnings.add("A SOAP element reference could not be resolved.");
+        visit(referenced || field,[...path,name],ns,mandatory && field.getAttribute("minOccurs") !== "0",many || repeated(field),next);
       }
-      ancestors.delete(complex);
     }
-    if (shape) visit(shape,shape.parentElement,[],shape.parentElement.getAttribute("targetNamespace") || "",false,false,new Set());
-    return fields;
+    function expand(complex,path,ancestors) {
+      if (ancestors.has(complex)) { warnings.add("A recursive SOAP schema was truncated."); return; }
+      const next = new Set([...ancestors,complex]);
+      const content = child(complex,XSD,"complexContent");
+      const derivation = child(content,XSD,"extension") || child(content,XSD,"restriction");
+      if (derivation?.localName === "extension") {
+        const base = types.get(key(reference(derivation,"base",types)));
+        if (base?.localName === "complexType") expand(base,path,next);
+        else warnings.add("A SOAP base type could not be resolved.");
+      }
+      for (const group of (derivation || complex).children) {
+        if (group.namespaceURI === XSD && ["sequence","all","choice","group"].includes(group.localName)) walk(group,path,true,next);
+      }
+    }
+    function visit(element,path,ns,required,many,ancestors) {
+      if (++visits > 3500 || path.length > 28 || fields.size >= 1500) { warnings.add("Some nested SOAP fields were omitted."); return; }
+      const name = reference(element,"type",types), named = types.get(key(name));
+      const complex = child(element,XSD,"complexType") || (named?.localName === "complexType" ? named : undefined);
+      const simpleContent = child(complex,XSD,"simpleContent");
+      const base = child(simpleContent,XSD,"extension") || child(simpleContent,XSD,"restriction");
+      const meta = base ? scalar(reference(base,"base",types)) : scalar(name,child(element,XSD,"simpleType"));
+      if (many) { add(path,{type:"array",required,namespace:ns}); path = [...path,0]; required = false; }
+      const raw = element.getAttribute("fixed") ?? element.getAttribute("default");
+      add(path,{...meta,type:complex && !simpleContent ? "object" : meta.type || (name && !named ? undefined : "string"),required,namespace:ns,
+        nullable:["true","1"].includes(element.getAttribute("nillable")),...(raw !== null ? {example:convert(raw,meta.type)} : {})});
+      if (complex && !simpleContent) expand(complex,path,ancestors);
+      if (complex && complex.getElementsByTagNameNS(XSD,"attribute").length) warnings.add("XML attributes require manual review; the mapping model supports element values.");
+      if (!complex && name && name.ns !== XSD && !named) warnings.add("A SOAP type reference could not be resolved.");
+    }
+    if (shape) visit(shape,[],namespace(shape),false,false,new Set());
+    return [...fields.values()];
   }
   function inspectSoap(doc) {
     const root = xml(doc.wsdl);
@@ -79,12 +131,13 @@ Object.assign(APIFlow, (() => {
     const target = root.getAttribute("targetNamespace") || "";
     const warnings = new Set();
     const endpoints = [];
-    const globals = new Map(), types = new Map();
+    const globals = new Map(), types = new Map(), groups = new Map();
     const firstTypes = child(root,WSDL,"types");
     for (const schema of children(firstTypes,XSD,"schema")) {
       const ns = schema.getAttribute("targetNamespace") || "";
       for (const element of children(schema,XSD,"element")) globals.set(key({ns,local:nameOf(element)}),element);
-      for (const type of children(schema,XSD,"complexType")) types.set(key({ns,local:nameOf(type)}),type);
+      for (const kind of ["complexType","simpleType"]) for (const type of children(schema,XSD,kind)) types.set(key({ns,local:nameOf(type)}),type);
+      for (const group of children(schema,XSD,"group")) groups.set(key({ns,local:nameOf(group)}),group);
       if (child(schema,XSD,"import") || child(schema,XSD,"include")) warnings.add("External schemas are skipped. Use a single WSDL with inline schemas when possible.");
     }
     if (child(root,WSDL,"import")) warnings.add("External WSDL imports are skipped. Use a single WSDL with inline definitions.");
@@ -132,9 +185,16 @@ Object.assign(APIFlow, (() => {
         const operationKey = JSON.stringify([nameOf(service),nameOf(port),name]);
         if (operationKey.length > 1000 || operationKeys.has(operationKey) || endpoints.length >= 500) throw Error("Duplicate or excessive SOAP operations.");
         operationKeys.add(operationKey);
-        const request = bodyFields(globals.get(key(requestRoot)),globals,types,warnings);
-        const fields = bodyFields(globals.get(key(responseRoot)),globals,types,warnings);
-        if (!request.length) warnings.add("Some SOAP request schemas are unavailable. Add body fields manually.");
+        const request = bodyFields(globals.get(key(requestRoot)),globals,types,groups,warnings);
+        const fields = bodyFields(globals.get(key(responseRoot)),globals,types,groups,warnings);
+        if (!request.length) {
+          warnings.add("Some SOAP request schemas are unavailable. Add a request XML example or enter fields manually.");
+          request.push({path:[],location:"body",type:"object",namespace:requestRoot.ns,inferred:true});
+        }
+        if (!fields.length && responseRoot) {
+          warnings.add("Some SOAP response schemas are unavailable. Add a response XML example.");
+          fields.push({path:[],location:"body",type:"object",namespace:responseRoot.ns,inferred:true});
+        }
         endpoints.push({method:"POST",path:address.pathname,baseUrl:address.href,name,operation:operationKey,
           request,responses:[{status:"SOAP",type:"XML",fields}],bodyRequired:request.some(field => field.required && field.path.length === 1),
           search:[doc.name,"SOAP",name,address.pathname,nameOf(port)].join(" ").toLowerCase(),
@@ -190,7 +250,9 @@ Object.assign(APIFlow, (() => {
     function visit(node,path) {
       if (++visited > 2200 || fields.size >= 500 || path.length > 20) return;
       const namespace = node.namespaceURI || "";
-      const type = node.children.length ? "object" : "string";
+      const nil = ["true","1"].includes(node.getAttributeNS(XSI,"nil"));
+      const documented = (request ? endpoint?.request : endpoint?.responses?.[0]?.fields)?.find(field => split(field.path) === split(path));
+      const type = documented?.type === "integer" ? "number" : typeof documented?.type === "string" ? documented.type : node.children.length ? "object" : nil ? "null" : "string";
       const key = JSON.stringify(path);
       if (!fields.has(key)) fields.set(key,{path,type,namespace,inferred:true});
       const groups = new Map();
@@ -201,7 +263,8 @@ Object.assign(APIFlow, (() => {
       }
       for (const [name,items] of groups) {
         const pathToChild = [...path,name];
-        if (items.length > 1) {
+        const declaredArray = (request ? endpoint?.request : endpoint?.responses?.[0]?.fields)?.some(field => field.type === "array" && split(field.path) === split(pathToChild));
+        if (items.length > 1 || declaredArray) {
           fields.set(JSON.stringify(pathToChild),{path:pathToChild,type:"array",namespace:items[0].namespaceURI || "",inferred:true});
           for (const item of items.slice(0,30)) visit(item,[...pathToChild,0]);
         } else visit(items[0],pathToChild);
@@ -227,6 +290,7 @@ Object.assign(APIFlow, (() => {
       if (!node.children.length) {
         const text = node.textContent;
         const type = fields.get(split(path))?.type;
+        if (type === "object" && !text.trim()) return Object.create(null);
         if (type === "boolean" && /^(true|false|1|0)$/.test(text.trim())) return ["true","1"].includes(text.trim());
         const number = Number(text);
         if (type === "number" && text.trim() && Number.isFinite(number) || type === "integer" && text.trim() && Number.isSafeInteger(number)) return number;
