@@ -24,9 +24,17 @@ Object.assign(APIFlow, (() => {
       result.value = mapping.value;
     }
     if (mapping.kind === "response") {
-      assert(validId(mapping.source) && Array.isArray(mapping.sourcePath) && mapping.sourcePath.every(part => typeof part === "string" || Number.isInteger(part) || record(part) && bounded(part.key, 200) && (part.value === null || ["number", "string", "boolean"].includes(typeof part.value))), "Invalid response source.");
+      assert(validId(mapping.source), "Invalid response source.");
       result.source = mapping.source;
-      result.sourcePath = parsePath(pointer(mapping.sourcePath), true);
+      if (mapping.sourceHeader !== undefined) {
+        assert(httpHeader(mapping.sourceHeader) && bounded(mapping.sourceHeader,256), "Enter a valid response header name.");
+        const name = mapping.sourceHeader.toLowerCase();
+        APIFlow.checkKey(name);
+        result.sourceHeader = name;
+      } else {
+        assert(Array.isArray(mapping.sourcePath) && mapping.sourcePath.every(part => typeof part === "string" || Number.isInteger(part) || record(part) && bounded(part.key, 200) && (part.value === null || ["number", "string", "boolean"].includes(typeof part.value))), "Invalid response body path.");
+        result.sourcePath = parsePath(pointer(mapping.sourcePath), true);
+      }
     }
     return result;
   }
@@ -39,8 +47,13 @@ Object.assign(APIFlow, (() => {
     const index = new Map();
     const documents = raw.documents.map(doc => {
       assert(record(doc) && validId(doc.id) && !index.has(doc.id) && bounded(doc.name, 200), "Invalid or duplicate API document.");
-      const clean = {id: doc.id, name: doc.name, spec: doc.spec};
+      const clean = {id: doc.id, name: doc.name};
+      if (typeof doc.wsdl === "string") {
+        assert(!own(doc,"spec") && doc.wsdl.length <= limits.import, "Invalid WSDL document.");
+        clean.wsdl = doc.wsdl;
+      } else clean.spec = doc.spec;
       if (doc.sourceUrl !== undefined) clean.sourceUrl = documentUrl(doc.sourceUrl).href;
+      if (doc.requestedUrl !== undefined) clean.requestedUrl = documentUrl(doc.requestedUrl).href;
       index.set(doc.id, inspect(clean));
       return clean;
     });
@@ -48,8 +61,10 @@ Object.assign(APIFlow, (() => {
     const nodeIds = new Set();
     const nodes = raw.nodes.map(node => {
       assert(record(node) && validId(node.id) && !nodeIds.has(node.id) && bounded(node.path, 2048) &&
-        index.get(node.doc)?.endpoints.some(endpoint => endpoint.path === node.path && endpoint.method === node.method) &&
+        index.has(node.doc) && ["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"].includes(node.method) &&
+        (node.operation === undefined || bounded(node.operation,1000) && Boolean(node.operation)) &&
         xy(node.x) && xy(node.y) && Array.isArray(node.mappings) && node.mappings.length <= 180 && typeof node.allowInvalid === "boolean", "Invalid node, endpoint or coordinate.");
+      APIFlow.safePath(node.path);
       nodeIds.add(node.id);
       const mappings = node.mappings.filter(mapping => {
         const retired = raw.schemaVersion === 1 && ["env", "secret"].includes(mapping?.kind);
@@ -57,7 +72,7 @@ Object.assign(APIFlow, (() => {
         return !retired;
       }).map(normalizeMapping);
       APIFlow.validateMappings(mappings);
-      return {id: node.id, doc: node.doc, method: node.method, path: node.path, x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid};
+      return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}), x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid};
     });
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
@@ -91,7 +106,7 @@ Object.assign(APIFlow, (() => {
     assert(file && file.size <= limits.import, "Select a file smaller than 5 MiB.");
     return parse(await file.text());
   }
-  async function loadSwagger(value, maximum = limits.import) {
+  async function loadApi(value, maximum = limits.import) {
     const source = documentUrl(value);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -102,7 +117,7 @@ Object.assign(APIFlow, (() => {
       });
       assert(response.ok, "Document request returned HTTP " + response.status + ".");
       media = response.headers.get("content-type") || "";
-      assert(!media.toLowerCase().includes("text/html"), "Enter the Swagger or OpenAPI JSON/YAML document URL.");
+      assert(!media.toLowerCase().includes("text/html"), "Enter a direct OpenAPI, Swagger or SOAP WSDL document URL.");
       finalUrl = documentUrl(response.url || source.href).href;
       const content = await bodyText(response, maximum);
       assert(!content.truncated, "The document exceeds the remaining 5 MiB workspace limit.");
@@ -114,6 +129,7 @@ Object.assign(APIFlow, (() => {
     } finally {
       clearTimeout(timer);
     }
+    if (/^\s*</.test(text)) return {wsdl:text, sourceUrl:finalUrl};
     let spec;
     try {
       const path = new URL(finalUrl).pathname;
@@ -146,8 +162,56 @@ Object.assign(APIFlow, (() => {
     const {steps} = report;
     return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escape(report.flow) + ' · APIFlow report</title><style>body{font:16px system-ui;margin:32px auto;max-width:1000px;padding:0 20px;color:#14213b}h1{margin-bottom:4px}details{border:1px solid #cad3e4;border-radius:8px;margin:12px 0;padding:12px}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef2f8;padding:12px}</style><h1>' +
       escape(report.flow) + "</h1><p>" + escape(report.startedAt) + "</p><p>Execution statuses describe HTTP and transport outcomes.</p>" +
-      steps.map((step, index) => "<details><summary>" + escape((index + 1) + ". " + step.method + " " + step.path + " · " + step.status + (step.response ? " " + step.response.httpStatus : "")) +
+      steps.map((step, index) => "<details><summary>" + escape((index + 1) + ". " + step.method + " " + (step.operation || step.path) + " · " + step.status + (step.response ? " " + step.response.httpStatus : "")) +
         "</summary><pre>" + escape(pretty(step)) + "</pre></details>").join("") + "</html>";
+  }
+  function fromHtml(text) {
+    const template = document.createElement("template");
+    template.innerHTML = text;
+    const title = template.content.querySelector("title");
+    const name = template.content.querySelector("h1")?.textContent;
+    const startedAt = template.content.querySelector("h1 + p")?.textContent.split(" · ").at(-1);
+    assert(title?.textContent === name + " · APIFlow report", "Expected an APIFlow HTML report.");
+    const steps = [...template.content.querySelectorAll("details > pre")];
+    assert(steps.length > 0 && steps.length <= limits.nodes, "Invalid HTML report steps.");
+    return {flow:name,startedAt,steps:steps.map(step => JSON.parse(step.textContent))};
+  }
+  async function importReport(file) {
+    const maximum = limits.execution * 8;
+    assert(file && file.size <= maximum, "The report exceeds the 64 MiB import limit.");
+    let report;
+    try {
+      if (/\.zip$/i.test(file.name)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let selected = false;
+        const entries = fflate.unzipSync(bytes, {filter:entry => {
+          if (selected || entry.name !== "report.json" || entry.originalSize > maximum) return false;
+          selected = true;
+          return true;
+        }});
+        assert(own(entries,"report.json"), "The ZIP must contain an APIFlow report.json.");
+        report = JSON.parse(fflate.strFromU8(entries["report.json"]));
+      } else {
+        const text = await file.text();
+        report = /\.html?$/i.test(file.name) ? fromHtml(text) : JSON.parse(text);
+      }
+      APIFlow.checkData(report, 1800000);
+    } catch (error) {
+      throw Error("Could not read the APIFlow report: " + error.message);
+    }
+    assert(record(report) && bounded(report.flow, 120) && Number.isFinite(Date.parse(report.startedAt)) &&
+      Array.isArray(report.steps) && report.steps.length > 0 && report.steps.length <= limits.nodes, "Invalid APIFlow report.");
+    const ids = new Set();
+    for (const step of report.steps) {
+      assert(record(step) && validId(step.id) && !ids.has(step.id) && bounded(step.method, 12) && bounded(step.path, 4096) &&
+        ["Pending","Running","Success","Failed","Skipped","Cancelled"].includes(step.status) &&
+        (step.operation === undefined || bounded(step.operation,1000)) &&
+        (step.error === undefined || bounded(step.error,12000)) &&
+        (step.request === undefined || record(step.request)) &&
+        (step.response === undefined || record(step.response) && Number.isInteger(step.response.httpStatus)), "Invalid APIFlow report step.");
+      ids.add(step.id);
+    }
+    return report;
   }
   function saveReport(report, format) {
     const name = slug(report.flow) + "-results";
@@ -166,5 +230,5 @@ Object.assign(APIFlow, (() => {
       download(new Blob([fflate.zipSync(entries, {level: 1})], {type:"application/zip"}), name + ".zip");
     }
   }
-  return {newFlow, normalizeFlow, normalizeMapping, readFile, loadSwagger, saveFlow, saveReport};
+  return {newFlow, normalizeFlow, normalizeMapping, readFile, loadApi, saveFlow, saveReport, importReport};
 })());

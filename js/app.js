@@ -37,7 +37,8 @@
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
   let session = null, report = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
-  const endpoint = node => apiIndex.get(node.doc)?.endpoints.find(item => item.method === node.method && item.path === node.path);
+  const endpoint = node => A.findEndpoint(apiIndex,node);
+  const operationLabel = (item, fallback = "") => item?.soap ? item.name : item?.path ?? fallback;
   const nodeById = id => flow.nodes.find(node => node.id === id);
   const docById = id => flow.documents.find(doc => doc.id === id);
   const dialog = $("dialog");
@@ -104,7 +105,7 @@
     else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
   }
   function refreshControls() {
-    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
     $("run").disabled = Boolean(session) || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
@@ -121,7 +122,15 @@
       const api = apiIndex.get(doc.id);
       const matches = api.endpoints.filter(item => query.every(word => item.search.includes(word)));
       if (!matches.length && $("endpoint-search").value.trim()) continue;
-      const group = el("div", {class:"doc"}, [el("h3", {text:doc.name})]);
+      const url = doc.requestedUrl || doc.sourceUrl;
+      const group = el("div", {class:"doc"}, [
+        el("h3", {text:doc.name}),
+        url ? el("p", {class:"chip doc-url", text:url, title:url}) : null,
+        el("div", {class:"row doc-actions"}, [
+          btn("Update", () => openApiUpdate(doc), {"aria-label":"Update " + doc.name, disabled:Boolean(session)}),
+          btn("Remove", () => removeApi(doc), {"aria-label":"Remove " + doc.name, disabled:Boolean(session)})
+        ])
+      ]);
       if (api.warnings.length) {
         group.append(el("details", {class:"warning"}, [
           el("summary", {text:api.warnings.length + " import notes"}),
@@ -130,12 +139,12 @@
       }
       for (const item of matches) {
         const card = el("div", {class:"endpoint", draggable:session ? null : "true", title:item.name}, [
-          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:item.path})]),
-          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + item.path, disabled:Boolean(session)})
+          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:operationLabel(item)})]),
+          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + operationLabel(item), disabled:Boolean(session)})
         ]);
         card.addEventListener("dragstart", event => {
           if (session) { event.preventDefault(); return; }
-          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path}));
+          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path, operation:item.operation}));
           event.dataTransfer.effectAllowed = "copy";
         });
         group.append(card);
@@ -143,7 +152,7 @@
       if (!matches.length) group.append(note("No supported endpoints in this document."));
       root.append(group);
     }
-    if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Your imported Swagger and OpenAPI endpoints appear here."));
+    if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Imported REST and SOAP operations appear here."));
   }
   function addNode(doc, item, position) {
     if (session) return;
@@ -152,7 +161,7 @@
     const tail = selected ? nodeById(selected) : flow.nodes.at(-1);
     const y = (tail?.y ?? -44) + 113;
     const node = {
-      id:A.id(), doc, method:item.method, path:item.path,
+      id:A.id(), doc, method:item.method, path:item.path, ...(item.operation ? {operation:item.operation} : {}),
       x:Math.max(0, Math.min(2700, Math.round(position?.x ?? (tail?.x ?? viewport.scrollLeft / scale + 50)))),
       y:Math.max(0, Math.min(2070, Math.round(position?.y ?? (y > 2000 ? viewport.scrollTop / scale + 70 : y)))),
       mappings:[], allowInvalid:false
@@ -228,8 +237,10 @@
         for (const card of root.children) card.classList.toggle("selected", card.dataset.node === selected);
         renderDetails();
       };
-      const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + node.path});
-      head.append(methodTag(node.method), el("span", {class:"path", text:node.path, title:node.path}));
+      const item = endpoint(node);
+      const label = operationLabel(item,node.path) + (item ? "" : " (unavailable)");
+      const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + label});
+      head.append(methodTag(node.method), el("span", {class:"path", text:label, title:label}));
       const incoming = flow.links.some(link => link.to === node.id);
       const outgoing = flow.links.some(link => link.from === node.id);
       const card = el("article", {class:"node" + (selected === node.id ? " selected" : ""), "data-node":node.id}, [
@@ -281,13 +292,23 @@
   function renderDetails() {
     const root = $("details");
     const node = nodeById(selected);
-    $("configure").disabled = Boolean(session) || !node;
+    const item = node && endpoint(node);
+    $("configure").disabled = Boolean(session) || !item;
     if (!node) {
       root.className = "scroll muted";
       root.textContent = "Select a node to edit its settings and field mappings.";
       return;
     }
-    const item = endpoint(node);
+    if (!item) {
+      root.className = "scroll stack";
+      root.replaceChildren(
+        el("h3", {text:"Operation unavailable"}),
+        el("code", {text:node.method + " " + node.path}),
+        note("The current API definition no longer contains this operation. Update the definition or replace this node."),
+        btn("Delete Node", () => removeConnection(node,true), {class:"danger", disabled:Boolean(session)})
+      );
+      return;
+    }
     const negative = checkbox("Allow invalid inputs", node.allowInvalid);
     negative.control.disabled = Boolean(session);
     negative.control.onchange = () => { node.allowInvalid = negative.control.checked; changed(); };
@@ -373,8 +394,9 @@
     const mappings = structuredClone(node.mappings);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
-    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + entry.path]));
+    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)]));
     const variants = select([]);
+    const responsePart = select([["body","Body"],["header","Headers"]]);
     const search = input("", {type:"search", placeholder:"Search mapping fields…", "aria-label":"Search mapping fields"});
     const filter = select([["all","All request fields"],["required","Required"],["mapped","Mapped"]]);
     filter.setAttribute("aria-label", "Filter request fields");
@@ -382,9 +404,11 @@
     const target = input("", {placeholder:"/customer/id", maxlength:1200});
     const kind = select([["manual","Manual JSON value"],["response","Previous response"],["omit","Do not send"]]);
     const sourcePath = input("", {placeholder:"/accounts/0/id", maxlength:1200});
+    const sourceHeader = input("", {placeholder:"Location or X-Correlation-Id", maxlength:256});
     const value = textarea("", {placeholder:'"text", 0, false, null, [] or {}', maxlength:100000});
     const bearer = checkbox("Add Bearer prefix", false);
-    const responseField = field("Response JSON pointer", sourcePath);
+    const responseField = field("Response body pointer", sourcePath);
+    const headerField = field("Response header name", sourceHeader);
     const valueField = field("Manual value (JSON)", value);
     const preview = el("pre");
     const list = el("div", {class:"mapping-list"});
@@ -392,19 +416,25 @@
     const loadExample = btn("Import response example", () => sampleInput.click());
     const message = note("", true);
     message.setAttribute("role","status");
-    const sourceOptions = el("div", {class:"row"}, [source, variants, loadExample, sampleInput]);
+    const sourceOptions = el("div", {class:"row"}, [source, responsePart, variants, loadExample, sampleInput]);
+    responsePart.setAttribute("aria-label","Response part");
     source.setAttribute("aria-label", "Earlier node");
     variants.setAttribute("aria-label", "Response status and media type");
     const current = () => [location.value, target.value];
     const entryKey = mapping => mapping.location + "\n" + A.pointer(mapping.path);
     const targetKey = () => current().join("\n");
     function toggleFields() {
-      responseField.hidden = kind.value !== "response";
+      const header = responsePart.value === "header";
+      responseField.hidden = kind.value !== "response" || header;
+      headerField.hidden = kind.value !== "response" || !header;
+      loadExample.hidden = variants.hidden = header;
       valueField.hidden = kind.value !== "manual";
       bearer.label.hidden = location.value !== "header" || kind.value === "omit";
     }
-    function selectSource(path) {
-      sourcePath.value = path;
+    function selectSource(path, header) {
+      responsePart.value = header ? "header" : "body";
+      if (header) sourceHeader.value = header;
+      else sourcePath.value = path;
       if (earlier.length) kind.value = "response";
       toggleFields();
     }
@@ -425,7 +455,9 @@
         bearer.control.checked = mapped.prefix;
         if (mapped.source) {
           source.value = mapped.source;
-          sourcePath.value = A.pointer(mapped.sourcePath);
+          responsePart.value = mapped.sourceHeader ? "header" : "body";
+          if (mapped.sourceHeader) sourceHeader.value = mapped.sourceHeader;
+          else sourcePath.value = A.pointer(mapped.sourcePath);
           fillVariants();
         }
       }
@@ -434,29 +466,41 @@
     }
     function fillVariants() {
       const candidate = endpoint(nodeById(source.value) || node);
-      const choices = earlier.length ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "")]) : [];
+      const choices = earlier.length && candidate ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "")]) : [];
       if (samples.has(source.value)) choices.push(["sample","Imported JSON example"]);
       variants.replaceChildren(...choices.map(([value, text]) => el("option", {value,text})));
       variants.disabled = !choices.length;
-      source.disabled = !earlier.length;
+      source.disabled = responsePart.disabled = !earlier.length;
       loadExample.disabled = !earlier.length;
     }
     function updateTrees() {
       const q = search.value.trim().toLowerCase();
       const match = field => (field.location || "response").includes(q) || A.pointer(field.path).toLowerCase().includes(q);
       const sourceNode = nodeById(source.value);
+      const sourceEndpoint = sourceNode && endpoint(sourceNode);
       const sample = samples.get(source.value);
-      const variant = sourceNode && endpoint(sourceNode).responses[Number(variants.value)];
+      const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variant?.fields;
-      left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
-        const path = A.pointer(field.path);
-        const button = btn((path || "(entire response)") + (field.type ? " · " + field.type : ""), () => selectSource(path), {draggable:"true"});
+      function draggableSource(label, path, header) {
+        const button = btn(label, () => selectSource(path,header), {draggable:"true"});
         button.addEventListener("dragstart", event => {
-          event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value, path}));
+          event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value,path,header}));
           event.dataTransfer.effectAllowed = "copy";
         });
         return button;
-      }) : note(earlier.length ? "No response schema here. Import JSON or type a pointer." : "Connect an earlier node to map its response."));
+      }
+      if (responsePart.value === "header" && earlier.length) {
+        const documented = sourceEndpoint?.responses.flatMap(variant => variant.headers || []) || [];
+        const observed = report?.steps.find(step => step.id === source.value)?.response?.headers || {};
+        const names = [...new Set([...documented,...Object.keys(observed)].map(name => name.toLowerCase()))].sort();
+        left.replaceChildren(...names.filter(name => name.includes(q)).map(name => draggableSource(name,undefined,name)),
+          note("Select a header or enter its name manually. The API must expose the header to the browser."));
+      } else {
+        left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
+          const path = A.pointer(field.path);
+          return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
+        }) : note(earlier.length ? "No response schema here. Import JSON or type a pointer." : "Connect an earlier node to map its response."));
+      }
       const groups = new Map();
       for (const field of item.request) {
         const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
@@ -478,7 +522,7 @@
               if (!earlier.some(node => node.id === data.source)) throw Error("Select an earlier node.");
               source.value = data.source;
               fillVariants();
-              selectSource(data.path);
+              selectSource(data.path,data.header);
               editTarget(field);
               apply();
             } catch (error) { message.textContent = error.message; }
@@ -490,7 +534,7 @@
     }
     function updateSummary() {
       list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
-        btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + mapping.kind, () => editTarget(mapping, false)),
+        btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + (mapping.sourceHeader ? "header " + mapping.sourceHeader : mapping.kind), () => editTarget(mapping, false)),
         btn("Remove", () => {
           mappings.splice(mappings.indexOf(mapping), 1);
           updateSummary();
@@ -510,7 +554,8 @@
       }
       if (kind.value === "response") {
         mapping.source = source.value;
-        mapping.sourcePath = A.parsePath(sourcePath.value, true);
+        if (responsePart.value === "header") mapping.sourceHeader = sourceHeader.value.trim();
+        else mapping.sourcePath = A.parsePath(sourcePath.value, true);
       }
       const clean = A.normalizeMapping(mapping);
       const existing = mappings.findIndex(mapping => entryKey(mapping) === entryKey(clean));
@@ -523,6 +568,7 @@
       updateSummary();
     }
     source.onchange = () => { fillVariants(); updateTrees(); };
+    responsePart.onchange = () => { if (earlier.length) kind.value = "response"; toggleFields(); updateTrees(); };
     variants.onchange = updateTrees;
     search.oninput = updateTrees;
     filter.onchange = updateTrees;
@@ -549,13 +595,13 @@
         el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), right])
       ]),
       el("div", {class:"two"}, [field("Target location", location), field("Target JSON pointer", target)]),
-      field("Source", kind), responseField, valueField, bearer.label,
+      field("Source", kind), responseField, headerField, valueField, bearer.label,
       note('Array source examples: /accounts/0/id or /accounts/[type="CHECKING"]/id. Use an empty pointer for the entire JSON value.'),
       btn("Apply Field Mapping", () => { try { apply(); } catch (error) { message.textContent = error.message; } }),
       message, list,
       el("details", {}, [el("summary", {text:"Request preview"}), preview])
     ]);
-    modal("Configure Mapping · " + node.method + " " + node.path, content, [{text:"Save Mappings", primary:true, action:() => {
+    modal("Configure Mapping · " + node.method + " " + operationLabel(item), content, [{text:"Save Mappings", primary:true, action:() => {
       node.mappings = mappings;
       changed();
       dialog.close();
@@ -567,7 +613,7 @@
     const step = report?.steps.find(step => step.id === currentStep);
     if (!step) {
       root.className = "muted";
-      root.textContent = "Run your flow to inspect requests and responses here.";
+      root.textContent = "Run a flow or import a report to inspect requests and responses.";
       return;
     }
     root.className = "stack";
@@ -591,9 +637,17 @@
       content.select();
     }));
     const blocks = [];
-    for (const [label, value] of [["Request",step.request],["Response",step.response],["Mappings",step.mappings],["Warnings",step.warnings]]) {
+    const sections = [];
+    for (const [label, value] of [["Request",step.request],["Response",step.response]]) {
+      if (step.operation && !viewerOptions.raw && typeof value?.body === "string") {
+        const {body,...metadata} = value;
+        sections.push([label,metadata],[label + " XML",body,true]);
+      } else sections.push([label,value]);
+    }
+    sections.push(["Mappings",step.mappings],["Warnings",step.warnings]);
+    for (const [label, value, xml] of sections) {
       if (value === undefined || Array.isArray(value) && value.length === 0) continue;
-      const text = formatted(value);
+      const text = xml ? value : formatted(value);
       const pre = el("pre", {text});
       const details = el("details", {open:viewerOptions.expanded}, [el("summary", {text:label}),pre]);
       payload.append(details);
@@ -617,7 +671,7 @@
     }
     search.oninput = () => { viewerOptions.search = search.value; highlight(); };
     root.replaceChildren(
-      el("div", {class:"row"}, [methodTag(step.method), el("code", {text:step.path}), el("strong", {class:step.status,text:step.status}), step.response ? el("span", {text:"HTTP " + step.response.httpStatus}) : null, Number.isFinite(step.milliseconds) ? el("span", {text:step.milliseconds + " ms"}) : null]),
+      el("div", {class:"row"}, [methodTag(step.method), el("code", {text:step.operation || step.path}), el("strong", {class:step.status,text:step.status}), step.response ? el("span", {text:"HTTP " + step.response.httpStatus}) : null, Number.isFinite(step.milliseconds) ? el("span", {text:step.milliseconds + " ms"}) : null]),
       step.error ? note(step.error, true) : "",
       el("div", {class:"row"}, [search,mode,expand,copy]),
       payload
@@ -635,7 +689,7 @@
         [...root.children][index]?.focus();
       }, {class:"step" + (step.id === currentStep ? " active" : ""), "aria-pressed":String(step.id === currentStep)})));
       report.steps.forEach((step, index) => root.children[index].append(
-        el("span", {text:(index + 1) + ". " + step.method + " " + step.path}),
+        el("span", {text:(index + 1) + ". " + step.method + " " + (step.operation || step.path)}),
         el("span", {class:step.status,text:step.status})
       ));
       const completed = report.steps.filter(step => !["Pending","Running"].includes(step.status));
@@ -654,10 +708,11 @@
   function openRun() {
     const {flow:snapshot, index} = A.normalizeFlow(flow);
     const steps = A.chain(snapshot);
-    const getEndpoint = node => index.get(node.doc).endpoints.find(item => item.method === node.method && item.path === node.path);
+    const getEndpoint = node => A.findEndpoint(index,node);
     const destinations = new Set();
     for (const node of steps) {
       const item = getEndpoint(node);
+      if (!item) throw Error(node.method + " " + node.path + " is no longer in its API definition. Update the definition or replace the node.");
       if (!item.baseUrl) throw Error("No usable HTTP(S) server for " + item.method + " " + item.path + ". Check the API definition.");
       destinations.add(item.baseUrl);
       for (const field of item.request.filter(field => field.location === "path" && field.required)) {
@@ -699,7 +754,7 @@
     }}]);
   }
   $("new").onclick = () => replaceWorkspace(() => reset());
-  $("swagger").onclick = $("empty-import").onclick = handle(openSwaggerImport);
+  $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
   $("import").onclick = () => $("flow-file").click();
   $("save").onclick = handle(() => {
     A.saveFlow(flow);
@@ -734,49 +789,146 @@
   $("endpoint-search").oninput = renderLibrary;
   $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
   $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
-  function openSwaggerImport() {
-    if (flow.documents.length >= 20) throw Error("The workspace accepts up to 20 documents.");
-    const address = input("", {type:"url", placeholder:"https://api.example.com/openapi.json", maxlength:4096, required:true});
-    const status = el("p", {class:"muted", role:"status"});
-    const board = flow;
+  const documentSize = doc => new Blob([doc.wsdl ?? JSON.stringify(doc.spec)]).size;
+  async function readApiDocument(url, existing) {
+    const requestedUrl = A.documentUrl(url).href;
+    const others = flow.documents.filter(doc => doc !== existing);
+    const remaining = Math.max(0, A.limits.import - others.reduce((sum,doc) => sum + documentSize(doc),0));
+    if (others.some(doc => [doc.requestedUrl,doc.sourceUrl].includes(requestedUrl))) throw Error("This document URL is already imported.");
+    const result = await A.loadApi(requestedUrl,remaining);
+    if (others.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
+    if (documentSize(result) > remaining) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
+    const source = new URL(result.sourceUrl);
+    const title = result.spec?.info?.title;
+    const doc = {id:existing?.id ?? A.id(), name:(typeof title === "string" && title.trim() || source.pathname.split("/").filter(Boolean).at(-1) || source.hostname).slice(0,200), requestedUrl, ...result};
+    const api = A.inspect(doc);
+    if (api.name) doc.name = api.name.slice(0,200);
+    return {doc,api};
+  }
+  function removeApi(doc) {
+    const nodes = new Set(flow.nodes.filter(node => node.doc === doc.id).map(node => node.id));
+    function remove() {
+      flow.documents = flow.documents.filter(item => item !== doc);
+      apiIndex.delete(doc.id);
+      flow.nodes = flow.nodes.filter(node => !nodes.has(node.id));
+      flow.links = flow.links.filter(link => !nodes.has(link.from) && !nodes.has(link.to));
+      for (const node of nodes) samples.delete(node);
+      if (nodes.has(selected)) selected = "";
+      if (nodes.has(from)) from = "";
+      const removed = pruneMappings();
+      changed();
+      render();
+      notify(doc.name + " removed." + (removed ? " Cleared " + removed + " unreachable response mapping(s)." : ""));
+    }
+    if (nodes.size) confirmAction("Remove API definition?", "This also removes " + nodes.size + " linked node(s), their connections, and any mappings that can no longer reach their source.", "Remove API", remove);
+    else remove();
+  }
+  function openApiUpdate(doc) {
+    const address = input(doc.requestedUrl || doc.sourceUrl || "", {type:"url", maxlength:4096});
+    const status = el("p", {class:"muted",role:"status"});
+    const workspace = flow;
     let loading = false;
-    async function importDocument() {
+    async function update() {
       if (loading) return;
       loading = true;
-      status.textContent = "Loading API document…";
+      address.readOnly = true;
+      status.textContent = "Fetching the latest API definition…";
       try {
-        const used = new Blob(flow.documents.map(doc => JSON.stringify(doc.spec))).size;
-        const result = await A.loadSwagger(address.value, Math.max(0, A.limits.import - used));
-        if (!address.isConnected || !dialog.open || board !== flow || session) return;
-        if (flow.documents.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
-        const size = new Blob([JSON.stringify(result.spec)]).size;
-        if (used + size > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
-        const title = result.spec?.info?.title;
-        const doc = {id:A.id(), name:(typeof title === "string" && title.trim() || new URL(result.sourceUrl).hostname).slice(0,200), ...result};
-        const api = A.inspect(doc);
-        flow.documents.push(doc);
-        apiIndex.set(doc.id, api);
+        const {doc:updated,api} = await readApiDocument(address.value,doc);
+        const index = flow.documents.indexOf(doc);
+        if (!address.isConnected || !dialog.open || workspace !== flow || index < 0 || session) return;
+        const affected = flow.nodes.filter(node => node.doc === doc.id).map(node => [node,endpoint(node)]);
+        flow.documents[index] = updated;
+        apiIndex.set(doc.id,api);
+        let missing = 0, changedMappings = 0;
+        for (const [node,previous] of affected) {
+          const current = endpoint(node);
+          if (!current) { missing++; continue; }
+          node.path = current.path;
+          if (previous) {
+            changedMappings += node.mappings.filter(mapping => mapping.kind !== "omit" &&
+              A.targetField(previous,mapping) && !A.targetField(current,mapping)).length;
+          }
+        }
         changed();
         dialog.close();
         render();
-        notify(doc.name + " imported.");
+        const issues = [missing && missing + " node(s) have unavailable operations.", changedMappings && changedMappings + " mapped request field(s) are no longer documented."].filter(Boolean);
+        notify([updated.name + " updated.",...issues].join(" "),issues.length > 0);
       } finally {
         loading = false;
+        address.readOnly = false;
         status.textContent = "";
       }
     }
-    const showError = modal("Import API URL", el("div", {class:"fields"}, [
-      field("Swagger or OpenAPI document URL", address),
-      note("Use the direct JSON or YAML document link."),
-      status
-    ]), [{text:"Import API", primary:true, action:importDocument}]);
-    address.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        void importDocument().catch(showError);
-      }
-    });
+    modal("Update API definition", el("div", {class:"fields"}, [field("Document URL",address),status]),
+      [{text:"Fetch Latest",primary:true,action:update}]);
   }
+  function openApiImport() {
+    if (flow.documents.length >= 20) throw Error("The workspace accepts up to 20 documents.");
+    const addresses = textarea("", {placeholder:"https://api.example.com/openapi.json\nhttps://soap.example.com/service?wsdl", maxlength:81920, rows:5});
+    const status = el("p", {class:"muted", role:"status"});
+    const board = flow;
+    let loading = false;
+    async function importDocuments() {
+      if (loading) return;
+      const urls = [...new Set(addresses.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+      if (!urls.length) throw Error("Enter at least one document URL.");
+      if (urls.length + flow.documents.length > 20) throw Error("The workspace accepts up to 20 documents.");
+      const failures = [];
+      let added = 0;
+      loading = true;
+      addresses.readOnly = true;
+      try {
+        for (const [index,url] of urls.entries()) {
+          status.textContent = "Loading document " + (index + 1) + " of " + urls.length + "…";
+          try {
+            const {doc,api} = await readApiDocument(url);
+            if (!addresses.isConnected || !dialog.open || board !== flow || session) return;
+            flow.documents.push(doc);
+            apiIndex.set(doc.id, api);
+            added++;
+            changed();
+            render();
+          } catch (error) {
+            if (!addresses.isConnected || !dialog.open || board !== flow || session) return;
+            failures.push({url,message:error.message});
+          }
+        }
+        if (added) notify(added + " API document(s) imported.");
+        if (failures.length) {
+          addresses.value = failures.map(failure => failure.url).join("\n");
+          throw Error(failures.map(failure => failure.url + " — " + failure.message).join("\n"));
+        }
+        dialog.close();
+      } finally {
+        loading = false;
+        addresses.readOnly = false;
+        status.textContent = "";
+      }
+    }
+    modal("Import API URLs", el("div", {class:"fields"}, [
+      field("Document URLs, one per line", addresses),
+      note("Use direct links to Swagger/OpenAPI JSON or YAML documents, or SOAP WSDL documents."),
+      status
+    ]), [{text:"Import APIs", primary:true, action:importDocuments}]);
+  }
+  $("import-results").onclick = () => $("results-file").click();
+  $("results-file").onchange = handle(async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || session) return;
+    const workspace = flow;
+    const imported = await A.importReport(file);
+    if (session || workspace !== flow) return;
+    report = imported;
+    currentStep = "";
+    viewerOptions = {search:"",raw:false,expanded:true};
+    renderResults();
+    refreshControls();
+    notify("Execution report imported: " + report.flow);
+    $("steps").querySelector("button")?.focus();
+  });
   $("flow-file").onchange = handle(async event => {
     const file = event.target.files[0];
     event.target.value = "";

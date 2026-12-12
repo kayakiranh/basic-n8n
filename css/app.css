@@ -9,3 +9,5 @@ dialog{width:min(1000px,calc(100vw - 30px));max-height:90vh;padding:0;border:1px
 .tree-level{padding-left:12px}.tree details>summary{color:var(--muted);font-size:12px}.dialog-content details>.fields{padding:8px 0 0 12px}
 .run-button::before{content:"";display:inline-block;border-left:7px solid currentColor;border-top:4px solid transparent;border-bottom:4px solid transparent;margin-right:7px}
 .step>span:first-child{min-width:0;overflow-wrap:anywhere}.step>span:last-child{flex-shrink:0}
+.doc-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 0 6px}
+.doc-actions{margin:0 0 8px}.doc-actions button{padding:3px 7px;font-size:11px}

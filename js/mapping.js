@@ -109,8 +109,10 @@ Object.assign(APIFlow, (() => {
   function lookup(mapping, responses, preview) {
     if (mapping.kind === "manual") return mapping.value;
     if (mapping.kind === "response") {
-      if (!responses.has(mapping.source) && preview) return "{response " + pointer(mapping.sourcePath) + "}";
+      if (!responses.has(mapping.source) && preview) return mapping.sourceHeader
+        ? "{response header " + mapping.sourceHeader + "}" : "{response " + pointer(mapping.sourcePath) + "}";
       const response = responses.get(mapping.source);
+      if (mapping.sourceHeader) return own(response?.headers,mapping.sourceHeader) ? response.headers[mapping.sourceHeader] : MISSING;
       if (response?.hasJson) return read(response.json, mapping.sourcePath);
     }
     return MISSING;
@@ -125,7 +127,7 @@ Object.assign(APIFlow, (() => {
     if (!endpoint.baseUrl) throw Error("The API definition does not provide a usable HTTP(S) server for this operation.");
     const address = new URL(endpoint.baseUrl);
     const headers = new Headers();
-    const query = new URLSearchParams();
+    const query = new URLSearchParams(address.search);
     const params = Object.create(null);
     let body;
     const mapped = [];
@@ -139,7 +141,7 @@ Object.assign(APIFlow, (() => {
       let value;
       try { value = lookup(mapping, responses, preview); } catch (error) { unavailable.push(label + ": " + error.message); continue; }
       if (value === MISSING || value === undefined) {
-        unavailable.push(label + ": the mapped input is unavailable.");
+        unavailable.push(label + (mapping.sourceHeader ? ": response header " + mapping.sourceHeader + " is unavailable." : ": the mapped input is unavailable."));
         continue;
       }
       const field = targetField(endpoint, mapping);
@@ -181,8 +183,11 @@ Object.assign(APIFlow, (() => {
       return encodeSegment("{" + name + "}");
     });
     if (errors.length && !preview) throw Object.assign(Error(errors.join(" ")), {mappings: mapped, warnings});
-    if (body !== undefined && !headers.has("content-type")) headers.set("content-type", endpoint.contentType || "application/json");
-    address.pathname = address.pathname.replace(/\/$/, "") + path;
+    if (endpoint.soap) body = APIFlow.encodeSoap(endpoint,body,headers);
+    else {
+      if (body !== undefined && !headers.has("content-type")) headers.set("content-type", endpoint.contentType || "application/json");
+      address.pathname = address.pathname.replace(/\/$/, "") + path;
+    }
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }

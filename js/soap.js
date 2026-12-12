@@ -1,0 +1,215 @@
+"use strict";
+Object.assign(APIFlow, (() => {
+  const {record, own, checkKey, documentUrl} = APIFlow;
+  const WSDL = "http://schemas.xmlsoap.org/wsdl/";
+  const XSD = "http://www.w3.org/2001/XMLSchema";
+  const XSI = "http://www.w3.org/2001/XMLSchema-instance";
+  const bindings = [
+    {ns:"http://schemas.xmlsoap.org/wsdl/soap/", envelope:"http://schemas.xmlsoap.org/soap/envelope/", version:"1.1"},
+    {ns:"http://schemas.xmlsoap.org/wsdl/soap12/", envelope:"http://www.w3.org/2003/05/soap-envelope", version:"1.2"}
+  ];
+  const children = (node, namespace, name) => [...(node?.children || [])].filter(child => child.namespaceURI === namespace && child.localName === name);
+  const child = (node, namespace, name) => children(node, namespace, name)[0];
+  const nameOf = node => node?.getAttribute("name");
+  const xmlName = name => typeof name === "string" && /^[A-Za-z_][\w.-]*$/.test(name);
+  const split = path => path.join("/");
+  function xml(text) {
+    if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw Error("XML declarations for DTDs and entities are unsupported.");
+    const doc = new DOMParser().parseFromString(text, "application/xml");
+    if (doc.getElementsByTagNameNS("http://www.mozilla.org/newlayout/xml/parsererror.xml", "parsererror").length) throw Error("Invalid XML document.");
+    return doc.documentElement;
+  }
+  function qname(node, attr, fallback = "") {
+    const value = node?.getAttribute(attr);
+    if (!value) return undefined;
+    const parts = value.split(":");
+    const local = parts.at(-1);
+    const ns = parts.length === 2 ? node.lookupNamespaceURI(parts[0]) : node.lookupNamespaceURI(null) || fallback;
+    if (parts.length > 2 || !xmlName(local) || ns == null) return undefined;
+    checkKey(local);
+    return {local, ns};
+  }
+  const key = name => name && JSON.stringify([name.ns,name.local]);
+  const typeMap = new Map([
+    ...["integer","int","long","short","byte","nonNegativeInteger","positiveInteger","unsignedInt","unsignedShort","unsignedByte","unsignedLong","negativeInteger","nonPositiveInteger"].map(type => [type,"integer"]),
+    ...["decimal","float","double"].map(type => [type,"number"]), ["boolean","boolean"]
+  ]);
+  function bodyFields(shape, globals, types, warnings) {
+    const fields = [];
+    function visit(element, schema, path, namespace, required, repeated, ancestors) {
+      if (path.length > 28 || fields.length >= 1500) { warnings.add("Some nested SOAP fields were omitted."); return; }
+      const typeName = qname(element,"type");
+      const type = typeName?.ns === XSD ? typeMap.get(typeName.local) || "string" : undefined;
+      const complex = child(element,XSD,"complexType") || types.get(key(typeName));
+      const nullable = ["true","1"].includes(element.getAttribute("nillable"));
+      if (repeated) {
+        fields.push({path,location:"body",type:"array",required,namespace});
+        path = [...path,0];
+        required = false;
+      }
+      fields.push({path,location:"body",type:complex ? "object" : type,required,namespace,nullable});
+      if (!complex) return;
+      if (ancestors.has(complex)) { warnings.add("A recursive SOAP schema was truncated."); return; }
+      ancestors.add(complex);
+      let schemaNode = complex;
+      while (schemaNode && (schemaNode.namespaceURI !== XSD || schemaNode.localName !== "schema")) schemaNode = schemaNode.parentElement;
+      schemaNode ||= schema;
+      const target = schemaNode.getAttribute("targetNamespace") || "";
+      const group = child(complex,XSD,"sequence") || child(complex,XSD,"all");
+      if (!group && complex.children.length) warnings.add("Some complex SOAP schema fields require manual mappings.");
+      for (const field of children(group,XSD,"element")) {
+        const ref = qname(field,"ref",target);
+        const referenced = globals.get(key(ref));
+        const name = nameOf(field) || ref?.local;
+        if (!xmlName(name)) continue;
+        checkKey(name);
+        const qualified = field.getAttribute("form") || schemaNode.getAttribute("elementFormDefault");
+        const fieldNs = ref?.ns ?? (qualified === "qualified" ? target : "");
+        visit(referenced || field, referenced?.parentElement || schemaNode, [...path,name], fieldNs,
+          field.getAttribute("minOccurs") !== "0", ![null,"1","0"].includes(field.getAttribute("maxOccurs")), ancestors);
+      }
+      ancestors.delete(complex);
+    }
+    if (shape) visit(shape,shape.parentElement,[],shape.parentElement.getAttribute("targetNamespace") || "",false,false,new Set());
+    return fields;
+  }
+  function inspectSoap(doc) {
+    const root = xml(doc.wsdl);
+    if (root.namespaceURI !== WSDL || root.localName !== "definitions") throw Error("Expected a WSDL 1.1 SOAP document.");
+    const target = root.getAttribute("targetNamespace") || "";
+    const warnings = new Set();
+    const endpoints = [];
+    const globals = new Map(), types = new Map();
+    const firstTypes = child(root,WSDL,"types");
+    for (const schema of children(firstTypes,XSD,"schema")) {
+      const ns = schema.getAttribute("targetNamespace") || "";
+      for (const element of children(schema,XSD,"element")) globals.set(key({ns,local:nameOf(element)}),element);
+      for (const type of children(schema,XSD,"complexType")) types.set(key({ns,local:nameOf(type)}),type);
+      if (child(schema,XSD,"import") || child(schema,XSD,"include")) warnings.add("External schemas are skipped. Use a single WSDL with inline schemas when possible.");
+    }
+    if (child(root,WSDL,"import")) warnings.add("External WSDL imports are skipped. Use a single WSDL with inline definitions.");
+    const table = name => new Map(children(root,WSDL,name).map(node => [key({ns:target,local:nameOf(node)}),node]));
+    const messages = table("message"), portTypes = table("portType"), bindingMap = table("binding");
+    const operationKeys = new Set();
+    for (const service of children(root,WSDL,"service")) for (const port of children(service,WSDL,"port")) {
+      const transport = bindings.find(item => child(port,item.ns,"address"));
+      if (!transport) continue;
+      const binding = bindingMap.get(key(qname(port,"binding",target)));
+      const definition = child(binding,transport.ns,"binding");
+      const portType = portTypes.get(key(qname(binding,"type",target)));
+      if (!definition || !portType) continue;
+      let address;
+      try {
+        const location = child(port,transport.ns,"address").getAttribute("location");
+        if (!location?.trim()) throw Error("Missing SOAP address.");
+        address = documentUrl(new URL(location,doc.sourceUrl).href);
+        if (address.pathname.length > 2048) throw Error("SOAP address is too long.");
+      } catch { warnings.add("A SOAP port has no usable HTTP(S) address."); continue; }
+      const portOperations = new Map(children(portType,WSDL,"operation").map(node => [nameOf(node),node]));
+      for (const bound of children(binding,WSDL,"operation")) {
+        const name = nameOf(bound);
+        const operation = portOperations.get(name);
+        const soapOperation = child(bound,transport.ns,"operation");
+        const style = soapOperation?.getAttribute("style") || definition.getAttribute("style") || "document";
+        const input = child(bound,WSDL,"input"), output = child(bound,WSDL,"output");
+        const inputBody = child(input,transport.ns,"body"), outputBody = child(output,transport.ns,"body");
+        if (!operation || style !== "document" || inputBody?.getAttribute("use") !== "literal" ||
+            outputBody && outputBody.getAttribute("use") !== "literal") {
+          warnings.add("Only document/literal SOAP operations are supported.");
+          continue;
+        }
+        function payload(direction, body) {
+          const message = messages.get(key(qname(child(operation,WSDL,direction),"message",target)));
+          const parts = children(message,WSDL,"part");
+          const names = body?.getAttribute("parts")?.trim().split(/\s+/);
+          const chosen = names?.length ? parts.filter(part => names.includes(nameOf(part))) : parts;
+          return chosen.length === 1 ? qname(chosen[0],"element",target) : undefined;
+        }
+        const requestRoot = payload("input",inputBody), responseRoot = payload("output",outputBody);
+        if (!requestRoot) { warnings.add("Operations must declare a single request body element."); continue; }
+        const action = soapOperation?.getAttribute("soapAction") || "";
+        if (/["\r\n]/.test(action)) { warnings.add("A SOAP operation has an invalid action."); continue; }
+        const operationKey = JSON.stringify([nameOf(service),nameOf(port),name]);
+        if (operationKey.length > 1000 || operationKeys.has(operationKey) || endpoints.length >= 500) throw Error("Duplicate or excessive SOAP operations.");
+        operationKeys.add(operationKey);
+        const request = bodyFields(globals.get(key(requestRoot)),globals,types,warnings);
+        const fields = bodyFields(globals.get(key(responseRoot)),globals,types,warnings);
+        if (!request.length) warnings.add("Some SOAP request schemas are unavailable. Add body fields manually.");
+        endpoints.push({method:"POST",path:address.pathname,baseUrl:address.href,name,operation:operationKey,
+          request,responses:[{status:"SOAP",type:"XML",fields}],bodyRequired:request.some(field => field.required && field.path.length === 1),
+          search:[doc.name,"SOAP",name,address.pathname,nameOf(port)].join(" ").toLowerCase(),
+          soap:{...transport,action,requestRoot,expectsResponse:Boolean(child(operation,WSDL,"output"))}});
+      }
+    }
+    if (!endpoints.length) throw Error("No supported document/literal SOAP operations in this WSDL.");
+    return {endpoints,name:nameOf(root) || nameOf(child(root,WSDL,"service")),warnings:[...warnings]};
+  }
+  function encodeSoap(endpoint, data, headers) {
+    const soap = endpoint.soap;
+    const {local,ns} = soap.requestRoot;
+    const escape = value => String(value).replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[char]);
+    const fieldMap = new Map(endpoint.request.map(field => [split(field.path),field]));
+    function element(name, value, path, namespace) {
+      if (!xmlName(name)) throw Error("Invalid XML element name in SOAP mapping.");
+      const field = fieldMap.get(split(path));
+      const childNamespace = field?.namespace ?? namespace;
+      if (Array.isArray(value)) return value.map(item => element(name,item,[...path,0],childNamespace)).join("");
+      const opening = "<" + name + ' xmlns="' + escape(childNamespace) + '"';
+      if (value === null) return opening + ' xsi:nil="true"/>';
+      const fields = Object.entries(value && typeof value === "object" ? value : {});
+      const order = new Map(endpoint.request.filter(field => field.path.length === path.length + 1 &&
+        field.path.slice(0,-1).every((part,index) => part === path[index])).map((field,index) => [field.path.at(-1),index]));
+      fields.sort(([a],[b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+      const content = record(value) ? fields.map(([key,item]) => element(key,item,[...path,key],childNamespace)).join("") :
+        value === undefined ? "" : escape(value);
+      return opening + ">" + content + "</" + name + ">";
+    }
+    if (Array.isArray(data)) throw Error("A SOAP body must have a single document element.");
+    if (soap.version === "1.1") {
+      if (!headers.has("content-type")) headers.set("Content-Type","text/xml; charset=utf-8");
+      if (!headers.has("soapaction")) headers.set("SOAPAction",'"' + soap.action + '"');
+    } else if (!headers.has("content-type")) {
+      headers.set("Content-Type",'application/soap+xml; charset=utf-8' + (soap.action ? '; action="' + soap.action + '"' : ""));
+    }
+    return '<s:Envelope xmlns:s="' + soap.envelope + '" xmlns:xsi="' + XSI + '"><s:Body>' + element(local,data,[],ns) + '</s:Body></s:Envelope>';
+  }
+  function decodeSoap(endpoint, text) {
+    const root = xml(text);
+    const ns = endpoint.soap.envelope;
+    const payload = child(root,ns,"Body")?.firstElementChild;
+    if (!payload || root.namespaceURI !== ns || root.localName !== "Envelope") throw Error("Expected a SOAP response envelope.");
+    if (payload.localName === "Fault" && payload.namespaceURI === ns) {
+      const message = [...payload.children].find(node => node.localName === "faultstring")?.textContent ||
+        child(child(payload,ns,"Reason"),ns,"Text")?.textContent;
+      return {fault:"SOAP Fault" + (message ? ": " + message.slice(0,1000) : ".")};
+    }
+    const fields = new Map(endpoint.responses[0].fields.map(field => [split(field.path),field]));
+    function value(node, path, depth) {
+      if (depth > 45) throw Error("SOAP response nesting exceeds the limit.");
+      if (["true","1"].includes(node.getAttributeNS(XSI,"nil"))) return null;
+      if (!node.children.length) {
+        const text = node.textContent;
+        const type = fields.get(split(path))?.type;
+        if (type === "boolean" && /^(true|false|1|0)$/.test(text.trim())) return ["true","1"].includes(text.trim());
+        const number = Number(text);
+        if (type === "number" && text.trim() && Number.isFinite(number) || type === "integer" && text.trim() && Number.isSafeInteger(number)) return number;
+        return text;
+      }
+      const output = Object.create(null);
+      for (const child of node.children) {
+        const name = checkKey(child.localName);
+        const next = [...path,name];
+        const repeat = fields.get(split(next))?.type === "array";
+        const item = value(child,repeat ? [...next,0] : next,depth + 1);
+        if (repeat || own(output,name)) {
+          if (!own(output,name)) output[name] = [];
+          else if (!Array.isArray(output[name])) output[name] = [output[name]];
+          output[name].push(item);
+        } else output[name] = item;
+      }
+      return output;
+    }
+    return {data:value(payload,[],0)};
+  }
+  return {inspectSoap, encodeSoap, decodeSoap};
+})());

@@ -1,20 +1,25 @@
 # APIFlow
 
-APIFlow builds and runs linear REST API flows in the browser. Import Swagger or OpenAPI documents by URL, connect operations, and map selected response fields into later requests.
+APIFlow builds and runs linear REST and SOAP flows in the browser. Import Swagger, OpenAPI and WSDL documents by URL, connect operations, and map selected response fields into later requests.
 
 ## Open and build a flow
 
 1. Open `index.html` in Chromium, Edge, or Firefox, or serve the repository as static files. The app requires no install step or account.
-2. Select **Import API URL** and paste the direct JSON or YAML URL of a Swagger 2.0 or OpenAPI 3.x document. Repeat for each API. Search by path, method, API name, tag, operation ID, summary, or description.
+2. Select **Import API URL** and paste direct Swagger 2.0 or OpenAPI 3.x JSON/YAML and SOAP WSDL URLs, one per line. A failed URL stays in the dialog while successful documents appear in the API Library. Search by path, method, API name, tag, operation ID, summary, or description.
 3. Drag endpoints onto the canvas or use the add buttons. Click an **Out** port and the next node’s **In** port to create a connection. Drag nodes to reposition them, or focus a node and use the arrow keys. Drag the background to pan.
 4. Select a node and open **Configure Mapping**. Pick a previous node and response variant, then drag a response field onto a request field. For keyboard use, select the source, select the target, and apply the mapping. Select **Save Mappings** to keep the edits.
 5. Add any required headers as mappings. For example, set the `/Authorization` header to a manual JSON string or use **Add Bearer prefix** with a token from an earlier response.
-6. Select **Run Flow** to review the base URLs and set the timeout and error behavior. **Execution** shows technical HTTP and transport outcomes, with request and response details for each step. Report exports are available as HTML, JSON, and ZIP.
+6. Select **Run Flow** to review the base URLs and set the timeout and error behavior. **Execution** shows technical HTTP and transport outcomes, with request and response details for each step. Use **Download Results** to export HTML, JSON or ZIP. Use **Import Results** to reopen these files in **Execution** without running the flow or replacing the current canvas.
+
+## Manage API definitions
+
+Use **Update** in the API Library to fetch a definition again or replace its URL. Existing nodes and mappings stay on the canvas. If an operation disappears, its node remains visible and blocks execution until the definition is restored or the node is replaced. A failed fetch leaves the previous definition available. **Remove** deletes the API from the workspace and asks for confirmation when it is used by flow nodes.
 
 ## Mapping
 
 - Targets use JSON Pointers. An empty pointer targets the entire body. Use `/customer/id` for a nested field and `/Authorization` for an Authorization header. For a literal slash or tilde in a property name, use `~1` or `~0`.
 - Use `/accounts/0/id` or `/accounts/[first]/id` to pick the first item. Use `/accounts/[type="CHECKING"]/id` when exactly one item must match. A missing or non-unique selection is reported.
+- To map an HTTP response header, select the earlier node and **Headers**. Choose a documented or previously observed header, or type its name. Header names are case-insensitive and values map as strings. The browser must expose the header through CORS.
 - Manual inputs are JSON values. Enter `"text"` for a string. The values `null`, `false`, `0`, `""`, and an omitted field behave differently.
 - Flow JSON includes manual values and API definitions. Execution details and report exports display captured request and response values as received or sent.
 - **Allow invalid inputs** permits missing required inputs and schema type mismatches for negative testing. Required path parameters still need valid values. In **Continue on Error** mode, later steps can consume available JSON from error responses. A later step without its mapped input is skipped.
@@ -22,6 +27,12 @@ APIFlow builds and runs linear REST API flows in the browser. Import Swagger or 
 ## Save and reopen
 
 **Save Flow** downloads a versioned JSON workspace including imported API definitions and mappings. **Import Flow** restores it. URL-imported definitions retain their source URL so relative servers still resolve after reopening. Older flow files retain their layout and supported mappings. Reconfigure retired variable or session-secret bindings as manual or response mappings. **Load example** opens an offline design using illustrative API addresses. The same examples are in `examples/`.
+
+## SOAP
+
+APIFlow reads WSDL 1.1 document/literal bindings for SOAP 1.1 and 1.2. It uses the service port address and operation action from the WSDL. Use a self-contained WSDL URL with inline definitions and schemas, such as a `?singleWsdl` URL when the service exposes one. External WSDL and XSD imports are reported in the API Library.
+
+Map fields inside the SOAP body wrapper. For example, map the target `/id` to populate the `id` element inside the operation's request element. Response mappings also start inside the SOAP body wrapper. Execution shows the actual request and response XML. A SOAP Fault marks the step as failed even when the HTTP status is 200.
 
 ## API addresses
 
@@ -33,6 +44,6 @@ Swagger 2.0 combines the declared scheme, host, and base path. Missing scheme an
 
 The document URL and target API must be reachable and allow the actual page origin, method, and request headers through CORS. A page opened with `file://` generally sends a `null` origin. If your API allows only named origins, use an approved static origin and configure CORS for it. Browser rules also apply to TLS, mixed content, credentials, and restricted headers. The results viewer shows only browser-accessible response headers and labels the constructed request. API request redirects are stopped, and requests are never retried automatically. Cancellation and timeout cannot roll back a server-side operation.
 
-The MVP supports JSON request bodies and JSON or text responses. Complex OpenAPI variants, external references, and unsupported parameter styles show import notes. Use documented supported inputs or manual mappings. Imports are limited to 5 MiB, responses to 768 KiB each, requests to 512 KiB each, and captured execution data to 8 MiB in total. Truncated responses show captured text and cannot supply source fields. **Clear Results**, a new run, or closing the page clears execution state.
+REST supports JSON request bodies and JSON or text responses. SOAP supports XML request and response envelopes. Complex OpenAPI variants, external references, and unsupported parameter styles show import notes. Use documented supported inputs or manual mappings. API and flow imports are limited to 5 MiB, report imports to 64 MiB, responses to 768 KiB each, requests to 512 KiB each, and captured execution data to 8 MiB in total. Truncated responses show captured text and cannot supply source fields. **Clear Results**, a new run, or closing the page clears execution state.
 
 Local dependencies and their licenses are included under `vendor/`: js-yaml for YAML and fflate for ZIP files.

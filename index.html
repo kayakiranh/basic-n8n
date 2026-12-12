@@ -9,6 +9,7 @@
 <script defer src="vendor/js-yaml.min.js"></script>
 <script defer src="vendor/fflate.min.js"></script>
 <script defer src="js/swagger.js"></script>
+<script defer src="js/soap.js"></script>
 <script defer src="js/mapping.js"></script>
 <script defer src="js/execution.js"></script>
 <script defer src="js/files.js"></script>
@@ -21,7 +22,7 @@
   <nav aria-label="Workspace actions">
     <button id="new">New Flow</button><button id="swagger">Import API URL</button><button id="import">Import Flow</button><button id="save">Save Flow</button><button id="configure" disabled>Configure Mapping</button>
   </nav>
-  <div class="run-actions"><button id="run" class="primary run-button">Run Flow</button><button id="cancel" hidden>Cancel</button><button id="download" disabled>Download Results</button></div>
+  <div class="run-actions"><button id="run" class="primary run-button">Run Flow</button><button id="cancel" hidden>Cancel</button><button id="import-results">Import Results</button><button id="download" disabled>Download Results</button></div>
 </header>
 <div id="notice" role="status" hidden></div>
 <main>
@@ -35,7 +36,7 @@
       <div class="flow-head"><div><label class="sr" for="flow-name">Flow name</label><input id="flow-name" maxlength="120" value="Untitled flow"><label class="sr" for="flow-desc">Flow description</label><input id="flow-desc" maxlength="1000" placeholder="Add a description"></div><span id="node-count" class="count"></span></div>
       <div id="viewport" tabindex="0" aria-label="Flow canvas">
         <div id="world"><svg id="lines" width="3000" height="2200" aria-hidden="true"></svg><div id="nodes"></div></div>
-        <div id="empty" class="canvas-empty"><span class="canvas-mark" aria-hidden="true">⇄</span><h1>Build your API flow</h1><p>Load a Swagger or OpenAPI document from its URL, then add endpoints to the canvas.</p><button id="empty-import">Import API URL</button><button id="example">Load example</button></div>
+        <div id="empty" class="canvas-empty"><span class="canvas-mark" aria-hidden="true">⇄</span><h1>Build your API flow</h1><p>Load Swagger, OpenAPI or SOAP WSDL URLs, then add operations to the canvas.</p><button id="empty-import">Import API URL</button><button id="example">Load example</button></div>
       </div>
       <div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-reset" title="Reset zoom">100%</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
     </section>
@@ -47,6 +48,7 @@
   </section>
 </main>
 <dialog id="dialog"><div id="dialog-body"></div></dialog>
+<input id="results-file" type="file" accept=".json,.html,.htm,.zip" hidden>
 <input id="flow-file" type="file" accept=".json" hidden>
 </body>
 </html>

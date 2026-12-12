@@ -36,7 +36,7 @@ Object.assign(APIFlow, (() => {
     const responses = new Map();
     const steps = chain.map(node => {
       const endpoint = getEndpoint(node);
-      return {id: node.id, method: endpoint.method, path: endpoint.path, status: "Pending"};
+      return {id: node.id, method: endpoint.method, path: endpoint.path, ...(endpoint.soap ? {operation:endpoint.name} : {}), status: "Pending"};
     });
     const startedAt = new Date().toISOString();
     let remaining = limits.execution, stopped = false;
@@ -59,8 +59,9 @@ Object.assign(APIFlow, (() => {
       let timedOut = false;
       let phase = "mapping";
       try {
-        const built = APIFlow.request(node, getEndpoint(node), responses);
-        const body = built.body === undefined ? undefined : JSON.stringify(built.body);
+        const endpoint = getEndpoint(node);
+        const built = APIFlow.request(node, endpoint, responses);
+        const body = endpoint.soap || built.body === undefined ? built.body : JSON.stringify(built.body);
         const requestBytes = encoder.encode(JSON.stringify({url: built.url, headers: built.headers, body})).length;
         if (requestBytes > limits.request || requestBytes > remaining) throw Error("Request exceeded the per-request or execution memory limit.");
         remaining -= requestBytes;
@@ -78,21 +79,31 @@ Object.assign(APIFlow, (() => {
         });
         const headers = Object.fromEntries(response.headers);
         step.response = {httpStatus: response.status, headers};
+        responses.set(node.id, {headers});
         const headerBytes = encoder.encode(JSON.stringify(headers)).length;
         remaining = Math.max(0, remaining - headerBytes);
         const result = await bodyText(response, Math.min(limits.response, remaining));
         remaining -= result.bytes;
         step.response.truncated = result.truncated;
         const jsonContent = isJson(headers["content-type"] || "");
-        let json, hasJson = false;
-        if (jsonContent && !result.truncated && result.text) {
+        let json, hasJson = false, soapError;
+        if (endpoint.soap) {
+          if (result.truncated) soapError = "SOAP response was truncated.";
+          else if (result.text) {
+            try {
+              const decoded = APIFlow.decodeSoap(endpoint,result.text);
+              soapError = decoded.fault;
+              if (!soapError) { json = decoded.data; hasJson = true; }
+            } catch (error) { soapError = error.message; }
+          } else if (endpoint.soap.expectsResponse) soapError = "SOAP response body is empty.";
+        } else if (jsonContent && !result.truncated && result.text) {
           try { json = parse(result.text); hasJson = true; } catch { step.warnings.push("Response JSON was malformed, unsafe, or too complex."); }
         }
-        step.response.body = hasJson ? json : result.text;
+        step.response.body = hasJson && !endpoint.soap ? json : result.text;
         if (result.truncated) step.warnings.push("Response exceeded the per-response or execution memory limit and was truncated.");
-        responses.set(node.id, {json, hasJson});
-        step.status = response.ok ? "Success" : "Failed";
-        if (!response.ok) step.error = "HTTP " + response.status + " (technical status).";
+        responses.set(node.id, {headers, json, hasJson});
+        step.status = response.ok && !soapError ? "Success" : "Failed";
+        if (soapError || !response.ok) step.error = soapError || "HTTP " + response.status + " (technical status).";
       } catch (error) {
         if (error.mappings) step.mappings = error.mappings;
         if (error.warnings) step.warnings = error.warnings;
