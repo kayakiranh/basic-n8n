@@ -11,3 +11,15 @@ dialog{width:min(1000px,calc(100vw - 30px));max-height:90vh;padding:0;border:1px
 .step>span:first-child{min-width:0;overflow-wrap:anywhere}.step>span:last-child{flex-shrink:0}
 .doc-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 0 6px}
 .doc-actions{margin:0 0 8px}.doc-actions button{padding:3px 7px;font-size:11px}
+
+/* Connection status represents the destination step of the last run. */
+#lines path[data-status="Running"]{stroke:#ffd087;stroke-dasharray:8 6;animation:flow-dash .65s linear infinite}
+#lines path[data-status="Success"]{stroke:var(--green)}
+#lines path[data-status="Failed"]{stroke:#ff7184}
+#lines path[data-status="Skipped"],#lines path[data-status="Cancelled"]{stroke:#8793a7;stroke-dasharray:3 5}
+@keyframes flow-dash{to{stroke-dashoffset:-28}}
+.node[data-status="Running"]{border-color:#ffd087;box-shadow:0 0 0 2px #ffd08755}
+.node[data-status="Success"]{border-color:var(--green)}
+.node[data-status="Failed"]{border-color:#ff7184}
+.node-step{white-space:nowrap}
+@media(prefers-reduced-motion:reduce){#lines path[data-status="Running"]{animation:none}}

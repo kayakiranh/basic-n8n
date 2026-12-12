@@ -58,6 +58,53 @@ Object.assign(APIFlow, (() => {
     }
     return visit(body, 0);
   }
+  // The start-node editor uses the same mapping representation as the runner.
+  function manualRequestData(node, endpoint) {
+    const data = {path:Object.create(null),query:Object.create(null),header:Object.create(null)};
+    const fields = APIFlow.mergeFields(endpoint.request.filter(field => field.location === "body"),node.requestExample || []);
+    for (const mapping of node.mappings) {
+      if (mapping.kind !== "manual") continue;
+      if (mapping.location === "body") data.body = put(data.body,mapping.value,mapping.path,fields);
+      else data[mapping.location][mapping.path[0]] = mapping.prefix ? "Bearer " + String(mapping.value) : mapping.value;
+    }
+    return data;
+  }
+  function requestTemplate(endpoint, examples = []) {
+    const fields = APIFlow.mergeFields(endpoint.request,examples);
+    const data = {path:Object.create(null),query:Object.create(null),header:Object.create(null)};
+    const valueFor = field => {
+      if (field.enum?.length) return structuredClone(field.enum[0]);
+      const type = Array.isArray(field.type) ? field.type.find(type => type !== "null") : field.type;
+      return type === "integer" || type === "number" ? 0 : type === "boolean" ? false :
+        type === "array" ? [] : type === "object" ? {} : type === "null" ? null : "";
+    };
+    const bodyFields = fields.filter(field => field.location === "body");
+    for (const field of fields) {
+      if (field.location !== "body") data[field.location][field.path[0]] = valueFor(field);
+      else if (!bodyFields.some(other => other.path.length > field.path.length && prefix(field.path,other.path))) {
+        try { data.body = put(data.body,valueFor(field),field.path,bodyFields); } catch { /* Conflicting alternatives require manual input. */ }
+      }
+    }
+    return data;
+  }
+  function manualRequestMappings(data) {
+    const mappings = [];
+    const add = (location,path,value) => mappings.push(APIFlow.normalizeMapping({location,path,kind:"manual",prefix:false,value}));
+    for (const location of ["path","query","header"]) {
+      if (!record(data[location])) throw Error(location + " values must be a JSON object.");
+      for (const [name,value] of Object.entries(data[location])) add(location,[name],value);
+    }
+    // Preserve arrays as whole values, including empty arrays and objects.
+    function body(value,path) {
+      if (record(value) && Object.keys(value).length) {
+        for (const [key,child] of Object.entries(value)) body(child,[...path,key]);
+      } else add("body",path,value);
+    }
+    if (own(data,"body")) body(data.body,[]);
+    if (mappings.length > 180) throw Error("A node can have at most 180 mappings. Use an entire-body mapping for larger requests.");
+    validateMappings(mappings);
+    return mappings;
+  }
   function typeValid(value, type, nullable) {
     if (!type || value === null && nullable) return true;
     const types = Array.isArray(type) ? type : [type];
@@ -191,5 +238,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid};
+  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings};
 })());
