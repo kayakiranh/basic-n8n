@@ -37,7 +37,8 @@
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
   let session = null, report = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
-  const endpoint = node => apiIndex.get(node.doc)?.endpoints.find(item => item.method === node.method && item.path === node.path);
+  const endpoint = node => A.findEndpoint(apiIndex,node);
+  const operationLabel = item => item.soap ? item.name : item.path;
   const nodeById = id => flow.nodes.find(node => node.id === id);
   const docById = id => flow.documents.find(doc => doc.id === id);
   const dialog = $("dialog");
@@ -104,7 +105,7 @@
     else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
   }
   function refreshControls() {
-    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
     $("run").disabled = Boolean(session) || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
@@ -130,12 +131,12 @@
       }
       for (const item of matches) {
         const card = el("div", {class:"endpoint", draggable:session ? null : "true", title:item.name}, [
-          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:item.path})]),
-          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + item.path, disabled:Boolean(session)})
+          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:operationLabel(item)})]),
+          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + operationLabel(item), disabled:Boolean(session)})
         ]);
         card.addEventListener("dragstart", event => {
           if (session) { event.preventDefault(); return; }
-          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path}));
+          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path, operation:item.operation}));
           event.dataTransfer.effectAllowed = "copy";
         });
         group.append(card);
@@ -143,7 +144,7 @@
       if (!matches.length) group.append(note("No supported endpoints in this document."));
       root.append(group);
     }
-    if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Your imported Swagger and OpenAPI endpoints appear here."));
+    if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Imported REST and SOAP operations appear here."));
   }
   function addNode(doc, item, position) {
     if (session) return;
@@ -152,7 +153,7 @@
     const tail = selected ? nodeById(selected) : flow.nodes.at(-1);
     const y = (tail?.y ?? -44) + 113;
     const node = {
-      id:A.id(), doc, method:item.method, path:item.path,
+      id:A.id(), doc, method:item.method, path:item.path, ...(item.operation ? {operation:item.operation} : {}),
       x:Math.max(0, Math.min(2700, Math.round(position?.x ?? (tail?.x ?? viewport.scrollLeft / scale + 50)))),
       y:Math.max(0, Math.min(2070, Math.round(position?.y ?? (y > 2000 ? viewport.scrollTop / scale + 70 : y)))),
       mappings:[], allowInvalid:false
@@ -228,8 +229,9 @@
         for (const card of root.children) card.classList.toggle("selected", card.dataset.node === selected);
         renderDetails();
       };
-      const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + node.path});
-      head.append(methodTag(node.method), el("span", {class:"path", text:node.path, title:node.path}));
+      const label = operationLabel(endpoint(node));
+      const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + label});
+      head.append(methodTag(node.method), el("span", {class:"path", text:label, title:label}));
       const incoming = flow.links.some(link => link.to === node.id);
       const outgoing = flow.links.some(link => link.from === node.id);
       const card = el("article", {class:"node" + (selected === node.id ? " selected" : ""), "data-node":node.id}, [
@@ -373,7 +375,7 @@
     const mappings = structuredClone(node.mappings);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
-    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + entry.path]));
+    const source = select(earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry))]));
     const variants = select([]);
     const search = input("", {type:"search", placeholder:"Search mapping fields…", "aria-label":"Search mapping fields"});
     const filter = select([["all","All request fields"],["required","Required"],["mapped","Mapped"]]);
@@ -555,7 +557,7 @@
       message, list,
       el("details", {}, [el("summary", {text:"Request preview"}), preview])
     ]);
-    modal("Configure Mapping · " + node.method + " " + node.path, content, [{text:"Save Mappings", primary:true, action:() => {
+    modal("Configure Mapping · " + node.method + " " + operationLabel(item), content, [{text:"Save Mappings", primary:true, action:() => {
       node.mappings = mappings;
       changed();
       dialog.close();
@@ -567,7 +569,7 @@
     const step = report?.steps.find(step => step.id === currentStep);
     if (!step) {
       root.className = "muted";
-      root.textContent = "Run your flow to inspect requests and responses here.";
+      root.textContent = "Run a flow or import a report to inspect requests and responses.";
       return;
     }
     root.className = "stack";
@@ -591,9 +593,17 @@
       content.select();
     }));
     const blocks = [];
-    for (const [label, value] of [["Request",step.request],["Response",step.response],["Mappings",step.mappings],["Warnings",step.warnings]]) {
+    const sections = [];
+    for (const [label, value] of [["Request",step.request],["Response",step.response]]) {
+      if (step.operation && !viewerOptions.raw && typeof value?.body === "string") {
+        const {body,...metadata} = value;
+        sections.push([label,metadata],[label + " XML",body,true]);
+      } else sections.push([label,value]);
+    }
+    sections.push(["Mappings",step.mappings],["Warnings",step.warnings]);
+    for (const [label, value, xml] of sections) {
       if (value === undefined || Array.isArray(value) && value.length === 0) continue;
-      const text = formatted(value);
+      const text = xml ? value : formatted(value);
       const pre = el("pre", {text});
       const details = el("details", {open:viewerOptions.expanded}, [el("summary", {text:label}),pre]);
       payload.append(details);
@@ -617,7 +627,7 @@
     }
     search.oninput = () => { viewerOptions.search = search.value; highlight(); };
     root.replaceChildren(
-      el("div", {class:"row"}, [methodTag(step.method), el("code", {text:step.path}), el("strong", {class:step.status,text:step.status}), step.response ? el("span", {text:"HTTP " + step.response.httpStatus}) : null, Number.isFinite(step.milliseconds) ? el("span", {text:step.milliseconds + " ms"}) : null]),
+      el("div", {class:"row"}, [methodTag(step.method), el("code", {text:step.operation || step.path}), el("strong", {class:step.status,text:step.status}), step.response ? el("span", {text:"HTTP " + step.response.httpStatus}) : null, Number.isFinite(step.milliseconds) ? el("span", {text:step.milliseconds + " ms"}) : null]),
       step.error ? note(step.error, true) : "",
       el("div", {class:"row"}, [search,mode,expand,copy]),
       payload
@@ -635,7 +645,7 @@
         [...root.children][index]?.focus();
       }, {class:"step" + (step.id === currentStep ? " active" : ""), "aria-pressed":String(step.id === currentStep)})));
       report.steps.forEach((step, index) => root.children[index].append(
-        el("span", {text:(index + 1) + ". " + step.method + " " + step.path}),
+        el("span", {text:(index + 1) + ". " + step.method + " " + (step.operation || step.path)}),
         el("span", {class:step.status,text:step.status})
       ));
       const completed = report.steps.filter(step => !["Pending","Running"].includes(step.status));
@@ -654,7 +664,7 @@
   function openRun() {
     const {flow:snapshot, index} = A.normalizeFlow(flow);
     const steps = A.chain(snapshot);
-    const getEndpoint = node => index.get(node.doc).endpoints.find(item => item.method === node.method && item.path === node.path);
+    const getEndpoint = node => A.findEndpoint(index,node);
     const destinations = new Set();
     for (const node of steps) {
       const item = getEndpoint(node);
@@ -699,7 +709,7 @@
     }}]);
   }
   $("new").onclick = () => replaceWorkspace(() => reset());
-  $("swagger").onclick = $("empty-import").onclick = handle(openSwaggerImport);
+  $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
   $("import").onclick = () => $("flow-file").click();
   $("save").onclick = handle(() => {
     A.saveFlow(flow);
@@ -734,49 +744,81 @@
   $("endpoint-search").oninput = renderLibrary;
   $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
   $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
-  function openSwaggerImport() {
+  function openApiImport() {
     if (flow.documents.length >= 20) throw Error("The workspace accepts up to 20 documents.");
-    const address = input("", {type:"url", placeholder:"https://api.example.com/openapi.json", maxlength:4096, required:true});
+    const addresses = textarea("", {placeholder:"https://api.example.com/openapi.json\nhttps://soap.example.com/service?wsdl", maxlength:81920, rows:5});
     const status = el("p", {class:"muted", role:"status"});
     const board = flow;
     let loading = false;
-    async function importDocument() {
+    async function importDocuments() {
       if (loading) return;
+      const urls = [...new Set(addresses.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+      if (!urls.length) throw Error("Enter at least one document URL.");
+      if (urls.length + flow.documents.length > 20) throw Error("The workspace accepts up to 20 documents.");
+      let used = new Blob(flow.documents.map(doc => doc.wsdl ?? JSON.stringify(doc.spec))).size;
+      const failures = [];
+      let added = 0;
       loading = true;
-      status.textContent = "Loading API document…";
+      addresses.readOnly = true;
       try {
-        const used = new Blob(flow.documents.map(doc => JSON.stringify(doc.spec))).size;
-        const result = await A.loadSwagger(address.value, Math.max(0, A.limits.import - used));
-        if (!address.isConnected || !dialog.open || board !== flow || session) return;
-        if (flow.documents.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
-        const size = new Blob([JSON.stringify(result.spec)]).size;
-        if (used + size > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
-        const title = result.spec?.info?.title;
-        const doc = {id:A.id(), name:(typeof title === "string" && title.trim() || new URL(result.sourceUrl).hostname).slice(0,200), ...result};
-        const api = A.inspect(doc);
-        flow.documents.push(doc);
-        apiIndex.set(doc.id, api);
-        changed();
+        for (const [index,url] of urls.entries()) {
+          status.textContent = "Loading document " + (index + 1) + " of " + urls.length + "…";
+          try {
+            const result = await A.loadApi(url, Math.max(0, A.limits.import - used));
+            if (!addresses.isConnected || !dialog.open || board !== flow || session) return;
+            if (flow.documents.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
+            const size = new Blob([result.wsdl ?? JSON.stringify(result.spec)]).size;
+            if (used + size > A.limits.import) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
+            const source = new URL(result.sourceUrl);
+            const title = result.spec?.info?.title;
+            const doc = {id:A.id(), name:(typeof title === "string" && title.trim() || source.pathname.split("/").filter(Boolean).at(-1) || source.hostname).slice(0,200), ...result};
+            const api = A.inspect(doc);
+            if (api.name) doc.name = api.name.slice(0,200);
+            flow.documents.push(doc);
+            apiIndex.set(doc.id, api);
+            used += size;
+            added++;
+            changed();
+            render();
+          } catch (error) {
+            if (!addresses.isConnected || !dialog.open || board !== flow || session) return;
+            failures.push({url,message:error.message});
+          }
+        }
+        if (added) notify(added + " API document(s) imported.");
+        if (failures.length) {
+          addresses.value = failures.map(failure => failure.url).join("\n");
+          throw Error(failures.map(failure => failure.url + " — " + failure.message).join("\n"));
+        }
         dialog.close();
-        render();
-        notify(doc.name + " imported.");
       } finally {
         loading = false;
+        addresses.readOnly = false;
         status.textContent = "";
       }
     }
-    const showError = modal("Import API URL", el("div", {class:"fields"}, [
-      field("Swagger or OpenAPI document URL", address),
-      note("Use the direct JSON or YAML document link."),
+    modal("Import API URLs", el("div", {class:"fields"}, [
+      field("Document URLs, one per line", addresses),
+      note("Use direct links to Swagger/OpenAPI JSON or YAML documents, or SOAP WSDL documents."),
       status
-    ]), [{text:"Import API", primary:true, action:importDocument}]);
-    address.addEventListener("keydown", event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        void importDocument().catch(showError);
-      }
-    });
+    ]), [{text:"Import APIs", primary:true, action:importDocuments}]);
   }
+  $("import-results").onclick = () => $("results-file").click();
+  $("results-file").onchange = handle(async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || session) return;
+    const workspace = flow;
+    const imported = await A.importReport(file);
+    if (session || workspace !== flow) return;
+    report = imported;
+    currentStep = "";
+    viewerOptions = {search:"",raw:false,expanded:true};
+    renderResults();
+    refreshControls();
+    notify("Execution report imported: " + report.flow);
+    $("steps").querySelector("button")?.focus();
+  });
   $("flow-file").onchange = handle(async event => {
     const file = event.target.files[0];
     event.target.value = "";

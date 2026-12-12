@@ -11,11 +11,11 @@ Object.assign(APIFlow, (() => {
     if (blocked.has(String(key))) throw Error("Unsafe property name.");
     return key;
   }
-  function checkData(data) {
+  function checkData(data, maximum = 180000) {
     const ancestors = new Set();
     let items = 0;
     function visit(value, depth) {
-      if (++items > 180000 || depth > 65) throw Error("Document is too complex.");
+      if (++items > maximum || depth > 65) throw Error("Document is too complex.");
       if (typeof value === "number" && !Number.isFinite(value)) throw Error("Non-finite numbers are unsupported.");
       if (!value || typeof value !== "object") return;
       if (ancestors.has(value)) throw Error("Cyclic YAML aliases are unsupported.");
@@ -129,7 +129,11 @@ Object.assign(APIFlow, (() => {
     if (typeof path !== "string" || path.length > 2048 || !path.startsWith("/") || /[?#\\\x00-\x20\x7f]/.test(path) || path.startsWith("//") || path.split("/").some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw Error("Unsupported endpoint path.");
     return path;
   }
+  function findEndpoint(index, node) {
+    return index.get(node.doc)?.endpoints.find(item => item.path === node.path && item.method === node.method && item.operation === node.operation);
+  }
   function inspect(doc) {
+    if (typeof doc.wsdl === "string") return APIFlow.inspectSoap(doc);
     const root = doc.spec;
     if (!record(root) || !record(root.paths) || !(root.swagger === "2.0" || /^3\.\d+\.\d+/.test(root.openapi))) throw Error("Expected Swagger 2.0 or OpenAPI 3.x with paths.");
     const v2 = root.swagger === "2.0";
@@ -210,5 +214,5 @@ Object.assign(APIFlow, (() => {
     }
     return {endpoints, warnings: [...warnings]};
   }
-  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect};
+  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, safePath, inspect, findEndpoint};
 })());
