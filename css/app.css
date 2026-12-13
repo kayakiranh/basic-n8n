@@ -23,3 +23,21 @@ dialog{width:min(1000px,calc(100vw - 30px));max-height:90vh;padding:0;border:1px
 .node[data-status="Failed"]{border-color:#ff7184}
 .node-step{white-space:nowrap}
 @media(prefers-reduced-motion:reduce){#lines path[data-status="Running"]{animation:none}}
+
+/* Compact, keyboard-accessible API Library accordions. */
+.library-toolbar{padding:4px 13px 8px;border-bottom:1px solid var(--line);display:grid;gap:5px}
+.library-toolbar button{font-size:11px;padding:4px 7px}
+#library-status{font-size:11px}
+.library-api{border:1px solid var(--line);border-radius:8px;background:var(--deep);margin-bottom:8px}
+.library-summary{display:flex;align-items:center;gap:6px;padding:9px 8px;min-width:0;list-style:none;cursor:pointer}
+.library-summary::-webkit-details-marker{display:none}
+.library-summary::before{content:"";width:6px;height:6px;flex:0 0 6px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);margin-right:3px}
+details[open]>.library-summary::before{transform:rotate(45deg)}
+.library-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+.library-title{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px;font-weight:700;color:var(--text)}
+.library-content{padding:0 7px 7px;min-width:0}
+.library-api>.library-content{border-top:1px solid var(--line);padding-top:7px}
+.endpoint-group{margin-top:6px;border:1px solid var(--line);border-radius:6px}
+.endpoint-group>.library-summary{padding:6px}
+.endpoint-group>.library-content{padding:0 5px 2px}
+.endpoint-group .endpoint:last-child{margin-bottom:4px}

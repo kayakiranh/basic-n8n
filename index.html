@@ -30,6 +30,10 @@
     <aside class="library">
       <div class="section-heading"><h2>API Library</h2><span id="api-count" class="count">0</span></div>
       <label class="sr" for="endpoint-search">Search endpoints</label><input id="endpoint-search" type="search" placeholder="Search endpoints…">
+      <div class="library-toolbar">
+        <div class="row"><button id="library-expand" type="button" disabled>Expand all</button><button id="library-collapse" type="button" disabled>Collapse all</button></div>
+        <span id="library-status" class="muted" role="status" aria-live="polite"></span>
+      </div>
       <div id="endpoints" class="scroll"></div>
     </aside>
     <section class="designer" aria-label="Flow designer">
