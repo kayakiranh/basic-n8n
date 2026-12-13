@@ -37,6 +37,8 @@
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
   let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
+  // UI-only expansion state; no changes to saved flow JSON.
+  const libraryOpen = new Map(), searchOpen = new Map();
   const endpoint = node => A.findEndpoint(apiIndex,node);
   const operationLabel = (item, fallback = "") => item?.soap ? item.name + " · SOAP " + item.soap.version : item?.path ?? fallback;
   const nodeById = id => flow.nodes.find(node => node.id === id);
@@ -89,6 +91,8 @@
     selected = "";
     from = "";
     samples = new Map();
+    libraryOpen.clear();
+    searchOpen.clear();
     report = canvasReport = null;
     currentStep = "";
     $("flow-name").value = flow.name;
@@ -113,46 +117,91 @@
     $("download").disabled = Boolean(session) || !report;
     $("clear").disabled = Boolean(session) || !report;
   }
+  function libraryState() {
+    return $("endpoint-search").value.trim() ? searchOpen : libraryOpen;
+  }
+  function librarySection(key, className, title, count, defaultOpen, children) {
+    const state = libraryState();
+    const section = el("details", {class:className, "data-library-key":key, open:state.get(key) ?? defaultOpen}, [
+      el("summary", {class:"library-summary"}, [
+        el("span", {class:"library-title",text:title,title}),
+        el("span", {class:"count",text:count})
+      ]),
+      el("div",{class:"library-content"},children)
+    ]);
+    section.addEventListener("toggle",()=>{
+      if (section.isConnected) state.set(key,section.open);
+    });
+    return section;
+  }
+  function setLibraryExpanded(expanded) {
+    const state = libraryState();
+    for (const section of $("endpoints").querySelectorAll("details[data-library-key]")) {
+      state.set(section.dataset.libraryKey,expanded);
+      section.open = expanded;
+    }
+  }
   function renderLibrary() {
-    const query = $("endpoint-search").value.toLowerCase().trim().split(/\s+/);
+    const text = $("endpoint-search").value.toLowerCase().trim();
+    const query = text ? text.split(/\s+/) : [];
+    const searching = Boolean(text);
     const root = $("endpoints");
+    const scroll = root.scrollTop;
     root.replaceChildren();
     $("api-count").textContent = flow.documents.length;
+    let visibleApis = 0, visibleEndpoints = 0;
     for (const doc of flow.documents) {
       const api = apiIndex.get(doc.id);
-      const matches = api.endpoints.filter(item => query.every(word => item.search.includes(word)));
-      if (!matches.length && $("endpoint-search").value.trim()) continue;
+      if (!api) continue;
+      const matches = api.endpoints.filter(item => query.every(word => (doc.name.toLowerCase()+" "+item.search+" "+operationLabel(item).toLowerCase()).includes(word)));
+      if (!matches.length && searching) continue;
+      visibleApis++;
+      visibleEndpoints += matches.length;
       const url = doc.requestedUrl || doc.sourceUrl;
-      const group = el("div", {class:"doc"}, [
-        el("h3", {text:doc.name}),
+      const groups = new Map();
+      const groupKey = item => item.soap ? "SOAP "+item.soap.version : item.method;
+      for (const item of api.endpoints) {
+        const name = groupKey(item);
+        if (!groups.has(name)) groups.set(name,{total:0,items:[]});
+        groups.get(name).total++;
+      }
+      for (const item of matches) groups.get(groupKey(item)).items.push(item);
+      const count = (matched,total) => searching ? matched+"/"+total : String(total);
+      const contents = [
         url ? el("p", {class:"chip doc-url", text:url, title:url}) : null,
         el("div", {class:"row doc-actions"}, [
           btn("Update", () => openApiUpdate(doc), {"aria-label":"Update " + doc.name, disabled:Boolean(session)}),
           btn("Remove", () => removeApi(doc), {"aria-label":"Remove " + doc.name, disabled:Boolean(session)})
         ])
-      ]);
-      if (api.warnings.length) {
-        group.append(el("details", {class:"warning"}, [
-          el("summary", {text:api.warnings.length + " import notes"}),
-          el("ul", {}, api.warnings.map(text => el("li", {text})))
-        ]));
-      }
-      for (const item of matches) {
-        const card = el("div", {class:"endpoint", draggable:session ? null : "true", title:item.name}, [
-          el("div", {}, [methodTag(item.method), el("span", {class:"path", text:operationLabel(item)})]),
-          btn("+", () => addNode(doc.id, item), {"aria-label":"Add " + item.method + " " + operationLabel(item), disabled:Boolean(session)})
-        ]);
-        card.addEventListener("dragstart", event => {
-          if (session) { event.preventDefault(); return; }
-          event.dataTransfer.setData("application/x-apiflow-endpoint", JSON.stringify({doc:doc.id, method:item.method, path:item.path, operation:item.operation}));
-          event.dataTransfer.effectAllowed = "copy";
+      ];
+      if (api.warnings.length) contents.push(el("details", {class:"warning"}, [
+        el("summary", {text:api.warnings.length + " import notes"}),
+        el("ul", {}, api.warnings.map(text => el("li", {text})))
+      ]));
+      for (const [name,group] of groups) {
+        if (!group.items.length) continue;
+        const cards = group.items.map(item=>{
+          const card = el("div", {class:"endpoint", draggable:session ? null : "true", title:item.name}, [
+            el("div", {}, [methodTag(item.method), el("span", {class:"path", text:operationLabel(item)})]),
+            btn("+", () => addNode(doc.id,item), {"aria-label":"Add " + item.method + " " + operationLabel(item), disabled:Boolean(session)})
+          ]);
+          card.addEventListener("dragstart",event=>{
+            if (session) { event.preventDefault(); return; }
+            event.dataTransfer.setData("application/x-apiflow-endpoint",JSON.stringify({doc:doc.id,method:item.method,path:item.path,operation:item.operation}));
+            event.dataTransfer.effectAllowed = "copy";
+          });
+          return card;
         });
-        group.append(card);
+        // Small groups open when their API opens; large groups stay compact.
+        contents.push(librarySection(doc.id+":group:"+name,"endpoint-group",name,count(group.items.length,group.total),searching || group.total <= 10,cards));
       }
-      if (!matches.length) group.append(note("No supported endpoints in this document."));
-      root.append(group);
+      if (!matches.length) contents.push(note("No supported endpoints in this document."));
+      root.append(librarySection(doc.id+":api","doc library-api",doc.name,count(matches.length,api.endpoints.length),searching,contents));
     }
+    $("library-expand").disabled = $("library-collapse").disabled = !visibleApis;
+    $("library-status").textContent = searching ? visibleEndpoints+" matching endpoint(s) in "+visibleApis+" API(s)" : visibleEndpoints+" endpoint(s)";
     if (!root.children.length) root.append(note(flow.documents.length ? "No matching endpoints." : "Imported REST and SOAP operations appear here."));
+    root.scrollTop = scroll;
   }
   function addNode(doc, item, position) {
     if (session) return;
@@ -1047,7 +1096,12 @@
   $("zoom-in").onclick = () => setZoom(scale + .15);
   $("zoom-out").onclick = () => setZoom(scale - .15);
   $("zoom-reset").onclick = () => setZoom(1);
-  $("endpoint-search").oninput = renderLibrary;
+  $("endpoint-search").oninput = () => {
+    searchOpen.clear();
+    renderLibrary();
+  };
+  $("library-expand").onclick = () => setLibraryExpanded(true);
+  $("library-collapse").onclick = () => setLibraryExpanded(false);
   $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
   $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
   const documentSize = doc => new Blob([doc.wsdl ?? JSON.stringify(doc.spec)]).size;
@@ -1071,6 +1125,7 @@
     function remove() {
       flow.documents = flow.documents.filter(item => item !== doc);
       apiIndex.delete(doc.id);
+      for (const state of [libraryOpen,searchOpen]) for (const key of state.keys()) if (key.startsWith(doc.id+":")) state.delete(key);
       flow.nodes = flow.nodes.filter(node => !nodes.has(node.id));
       flow.links = flow.links.filter(link => !nodes.has(link.from) && !nodes.has(link.to));
       canvasReport = null;
