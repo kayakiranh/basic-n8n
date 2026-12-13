@@ -217,8 +217,14 @@ Object.assign(APIFlow, (() => {
     if (typeof path !== "string" || path.length > 2048 || !path.startsWith("/") || /[?#\\\x00-\x20\x7f]/.test(path) || path.startsWith("//") || path.split("/").some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw Error("Unsupported endpoint path.");
     return path;
   }
+  function serverOverride(value) {
+    const url = documentUrl(value);
+    if (url.search) throw Error("The server address must not contain query parameters.");
+    return url.href;
+  }
   function findEndpoint(index, node) {
-    return index.get(node.doc)?.endpoints.find(item => item.method === node.method && (node.operation === undefined ? item.operation === undefined && item.path === node.path : item.operation === node.operation));
+    const item = index.get(node.doc)?.endpoints.find(item => item.method === node.method && (node.operation === undefined ? item.operation === undefined && item.path === node.path : item.operation === node.operation));
+    return item && node.serverOverride ? {...item,baseUrl:serverOverride(node.serverOverride)} : item;
   }
   function inspect(doc) {
     if (typeof doc.wsdl === "string") return APIFlow.inspectSoap(doc);
@@ -337,5 +343,5 @@ Object.assign(APIFlow, (() => {
     }
     return {endpoints, warnings: [...warnings]};
   }
-  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, isForm, isMultipart, safePath, inspect, findEndpoint, exampleFields, mergeFields};
+  return {own, record, pretty, id, checkKey, checkData, parse, documentUrl, isJson, isForm, isMultipart, safePath, inspect, findEndpoint, serverOverride, exampleFields, mergeFields};
 })());
