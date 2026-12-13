@@ -290,7 +290,7 @@ Object.assign(APIFlow, (() => {
       if (value === MISSING && (field.location !== "body" || parent !== MISSING && parent != null)) warnings.push("Required field missing: " + field.location + pointer(field.path));
     }
     if (endpoint.unsupportedBody && (body !== undefined || endpoint.bodyRequired)) errors.push("This request body media type is not supported. JSON or scalar form data is required.");
-    if (endpoint.preferJson && !headers.has("accept")) headers.set("Accept","application/json");
+    if (endpoint.preferredResponseMedia && !headers.has("accept")) headers.set("Accept",endpoint.preferredResponseMedia);
     if (endpoint.bodyRequired && body === undefined && rawSoap === undefined) warnings.push("The endpoint requires a request body.");
     if (warnings.some(message => message.startsWith("Required") || message.startsWith("The endpoint requires")) && !node.allowInvalid && !preview) errors.push("Required inputs are missing. Enable negative testing to send an incomplete request.");
     if (["GET", "HEAD"].includes(endpoint.method) && body !== undefined) errors.push(endpoint.method + " requests cannot carry a body.");

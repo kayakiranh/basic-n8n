@@ -697,6 +697,8 @@
       if (operation?.soap) {
         try { return A.soapExampleFields(operation,body,false); } catch { return []; }
       }
+      // Empty text from a bodyless response is not a selectable captured value.
+      if (body === "" && !A.isJson(step.response.headers?.["content-type"] || "")) return [];
       const fields = A.exampleFields(body,true);
       return fields;
     }
@@ -862,6 +864,8 @@
         else mapping.sourcePath = A.parsePath(sourcePath.value, true);
       }
       const clean = A.normalizeMapping(mapping);
+      const documented = A.targetField(item,clean);
+      if (clean.kind !== "omit" && (documented?.unsupported || documented?.format === "binary")) throw Error("This field is inspection only; its wire format is not supported.");
       const next = A.upsertMapping(mappings,clean);
       mappings.splice(0, mappings.length, ...next);
       pickedSource = false;

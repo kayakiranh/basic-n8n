@@ -326,7 +326,10 @@ Object.assign(APIFlow, (() => {
         endpoints.push({
           baseUrl, path, method: method.toUpperCase(), request, responses, contentType, bodyRequired,
           unsupportedBody:request.some(field=>field.unsupported),
-          preferJson:responses.some(response=>/^2(?:\d\d|XX)$/i.test(response.status) && jsonCompatible(response.type)),
+          preferredResponseMedia:(() => {
+            const media = jsonMedia(responses.filter(response=>/^2(?:\d\d|XX)$/i.test(response.status)).map(response=>response.type));
+            return media ? concreteJson(media) : undefined;
+          })(),
           name: String(operation.summary || operation.operationId || path),
           search: [doc.name, method, path, operation.operationId, operation.summary, operation.description, operation.tags].join(" ").toLowerCase()
         });
