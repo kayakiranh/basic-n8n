@@ -318,7 +318,8 @@ Object.assign(APIFlow, (() => {
           for (const [type, schema, examples] of variants.length ? variants : [["", undefined]]) {
             const fields = jsonCompatible(type) ? fieldsFor(root,schema,warnings,"response",examples) : [];
             responses.push({status,type,headers:Object.keys(response?.headers || {}),fields,
-              noBody:status === "204" || status === "304" || method === "head" || !v2 && !type,
+              noBody:status === "204" || status === "205" || status === "304" || method === "head" || /^1\d\d$/.test(status),
+              undocumented:!schema && !(examples || []).some(example=>example !== undefined),
               rawOnly:Boolean(type && !jsonCompatible(type))});
           }
         }
