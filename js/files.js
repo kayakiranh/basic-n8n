@@ -55,7 +55,7 @@ Object.assign(APIFlow, (() => {
     APIFlow.checkData(raw);
     assert(record(raw) && [1, 2].includes(raw.schemaVersion), "Unsupported flow schema version.");
     assert(bounded(raw.name, 120) && bounded(raw.description, 1000) && Array.isArray(raw.documents) && raw.documents.length <= 20 &&
-      Array.isArray(raw.nodes) && raw.nodes.length <= limits.nodes && Array.isArray(raw.links) && raw.links.length <= limits.nodes,
+      Array.isArray(raw.nodes) && raw.nodes.length <= limits.nodes && Array.isArray(raw.links) && raw.links.length <= APIFlow.MAX_LINKS,
     "Invalid flow structure or workspace limits exceeded.");
     const index = new Map();
     const documents = raw.documents.map(doc => {
@@ -92,22 +92,12 @@ Object.assign(APIFlow, (() => {
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
     }
-    const fromIds = new Set(), toIds = new Set();
     const links = raw.links.map(link => {
-      assert(record(link) && nodeIds.has(link.from) && nodeIds.has(link.to) && link.from !== link.to &&
-        !fromIds.has(link.from) && !toIds.has(link.to), "Invalid flow connection.");
-      fromIds.add(link.from);
-      toIds.add(link.to);
-      return {from: link.from, to: link.to};
+      assert(record(link) && nodeIds.has(link.from) && nodeIds.has(link.to) && link.from !== link.to,"Invalid flow connection.");
+      return {from:link.from,to:link.to};
     });
-    const next = new Map(links.map(link => [link.from, link.to]));
-    for (const start of nodeIds) {
-      const seen = new Set();
-      for (let step = start; step; step = next.get(step)) {
-        assert(!seen.has(step), "Cycles are unsupported.");
-        seen.add(step);
-      }
-    }
+    // Drafts can contain disconnected nodes, but duplicate edges and cycles are always invalid.
+    APIFlow.executionOrder({nodes,links});
     const {settings} = raw;
     assert(record(settings) && typeof settings.stopOnError === "boolean" && Number.isInteger(settings.timeout) && settings.timeout >= 100 && settings.timeout <= 120000, "Invalid timeout or error settings.");
     const result = {schemaVersion: 2, name: raw.name, description: raw.description, documents, nodes, links, settings: {stopOnError: settings.stopOnError, timeout: settings.timeout}};

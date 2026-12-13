@@ -136,35 +136,59 @@ Object.assign(APIFlow, (() => {
       }
     }
   }
-  function chain(flow) {
-    const byId = new Map(flow.nodes.map(node => [node.id, node]));
-    const next = new Map(), previous = new Set();
-    for (const {from, to} of flow.links) {
-      if (!byId.has(from) || !byId.has(to) || from === to || next.has(from) || previous.has(to)) throw Error("Each node can have only one incoming and one outgoing connection.");
-      next.set(from, to);
-      previous.add(to);
+  const MAX_LINKS = 320;
+  function executionOrder(flow, requireConnected = false) {
+    const byId = new Map(flow.nodes.map(node => [node.id,node]));
+    if (byId.size !== flow.nodes.length) throw Error("Duplicate node IDs.");
+    if (flow.links.length > MAX_LINKS) throw Error("A flow can contain at most "+MAX_LINKS+" connections.");
+    const outgoing = new Map(flow.nodes.map(node => [node.id,[]]));
+    const incoming = new Map(flow.nodes.map(node => [node.id,0]));
+    const undirected = new Map(flow.nodes.map(node => [node.id,[]]));
+    const edges = new Set();
+    for (const {from,to} of flow.links) {
+      const key = JSON.stringify([from,to]);
+      if (!byId.has(from) || !byId.has(to) || from === to || edges.has(key)) throw Error("Invalid or duplicate flow connection.");
+      edges.add(key);
+      outgoing.get(from).push(to);
+      incoming.set(to,incoming.get(to)+1);
+      undirected.get(from).push(to);
+      undirected.get(to).push(from);
     }
-    const starts = flow.nodes.filter(node => !previous.has(node.id));
-    if (starts.length !== 1) throw Error("Connect every node into one chain with a single start.");
-    const path = [];
-    const seen = new Set();
-    for (let node = starts[0]; node; node = byId.get(next.get(node.id))) {
-      if (seen.has(node.id)) throw Error("Cycles are unsupported.");
-      seen.add(node.id);
-      path.push(node);
+    const order = [], done = new Set();
+    // Stable tie-breaking by canvas creation order; each operation executes once.
+    while (order.length < flow.nodes.length) {
+      const node = flow.nodes.find(node => !done.has(node.id) && incoming.get(node.id) === 0);
+      if (!node) throw Error("Cycles are unsupported.");
+      done.add(node.id);
+      order.push(node);
+      for (const target of outgoing.get(node.id)) incoming.set(target,incoming.get(target)-1);
     }
-    if (path.length !== flow.nodes.length) throw Error("Some nodes are disconnected or form a cycle.");
-    return path;
+    if (requireConnected) {
+      if (!order.length) throw Error("Add at least one node.");
+      const seen = new Set([order[0].id]), pending = [order[0].id];
+      while (pending.length) {
+        for (const id of undirected.get(pending.pop())) if (!seen.has(id)) { seen.add(id); pending.push(id); }
+      }
+      if (seen.size !== order.length) throw Error("Connect every node into one workflow before running.");
+    }
+    return order;
   }
-  function preceding(flow, target) {
-    const seen = new Set([target]);
-    const result = [];
-    let node = target;
-    while ((node = flow.links.find(link => link.to === node)?.from) && !seen.has(node)) {
-      seen.add(node);
-      result.unshift(flow.nodes.find(item => item.id === node));
+  function chain(flow) { return executionOrder(flow,true); }
+  function preceding(flow,target) {
+    const seen = new Set([target]), pending = [target];
+    while (pending.length) {
+      const current = pending.pop();
+      for (const link of flow.links) if (link.to === current && !seen.has(link.from)) {
+        seen.add(link.from);
+        pending.push(link.from);
+      }
     }
-    return result.filter(Boolean);
+    seen.delete(target);
+    return executionOrder(flow).filter(node => seen.has(node.id));
+  }
+  function canConnect(flow,from,to) {
+    if (from === to || flow.links.length >= MAX_LINKS || !flow.nodes.some(node => node.id === from) || !flow.nodes.some(node => node.id === to)) return false;
+    return !flow.links.some(link => link.from === from && link.to === to) && !preceding(flow,from).some(node => node.id === to);
   }
   function lookup(mapping, responses, preview) {
     if (mapping.kind === "manual") return mapping.value;
@@ -253,5 +277,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, pointer, parsePath, read, preceding, chain, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue};
+  return {MISSING, pointer, parsePath, read, preceding, chain, executionOrder, canConnect, MAX_LINKS, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue};
 })());

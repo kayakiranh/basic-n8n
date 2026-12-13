@@ -53,6 +53,8 @@ Object.assign(APIFlow, (() => {
     return multipart ? form : form.toString();
   }
   async function execute(flow, chain, getEndpoint, session, update) {
+    // Validate the execution order independently of the UI; shared dependencies run exactly once.
+    chain = APIFlow.chain(flow);
     const responses = new Map();
     const steps = chain.map(node => {
       const endpoint = getEndpoint(node);
@@ -139,7 +141,7 @@ Object.assign(APIFlow, (() => {
           step.status = "Cancelled";
           step.error = "Run cancelled. The API may already have processed the request.";
         } else {
-          step.status = error.missingInput && !flow.settings.stopOnError && index > 0 ? "Skipped" : "Failed";
+          step.status = error.missingInput && !flow.settings.stopOnError && flow.links.some(link => link.to === node.id) ? "Skipped" : "Failed";
           step.error = timedOut ? "Request timed out. The API may already have processed the request." :
             phase === "network" ? "Fetch failed. The browser could not distinguish access/CORS, TLS, network, or a blocked redirect." :
             error instanceof TypeError ? "Invalid request configuration, header, or URL encoding." : error.message;
