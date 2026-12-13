@@ -28,6 +28,20 @@ Object.assign(APIFlow, (() => {
       stream.releaseLock();
     }
   }
+  function mixedContentRisk(url,page = typeof location !== "undefined" ? location.href : "") {
+    try {
+      const target = new URL(url);
+      // Loopback HTTP addresses may be considered potentially trustworthy by browsers.
+      const loopback = target.hostname === "localhost" || target.hostname.endsWith(".localhost") ||
+        /^127\./.test(target.hostname) || target.hostname === "[::1]";
+      return new URL(page).protocol === "https:" && target.protocol === "http:" && !loopback;
+    } catch { return false; }
+  }
+  function fetchFailure(url,page) {
+    const origin = (()=>{try{return new URL(url).origin;}catch{return "(unknown origin)";}})();
+    if (mixedContentRisk(url,page)) return "Fetch failed: this HTTPS page is calling an HTTP server ("+origin+"). Mixed Content may block the request. Edit the node's Server Address to a supported HTTPS URL.";
+    return "Fetch failed for "+origin+". Check F12 → Console and Network (including OPTIONS) for CORS, TLS, DNS, mixed content or blocked redirects. No readable HTTP response was received; the server may still have processed the request.";
+  }
   function rawHeaderWarning(headers) {
     const names = Object.keys(headers).filter(key => /^(?:accept-charset$|accept-encoding$|access-control-request-|connection$|content-length$|cookie2?$|date$|dnt$|expect$|host$|keep-alive$|origin$|permissions-policy$|proxy-|referer$|sec-|te$|trailer$|transfer-encoding$|upgrade$|via$)/i.test(key));
     return names.length ? "The browser may discard or replace these headers: " + names.join(", ") : "";
@@ -102,6 +116,7 @@ Object.assign(APIFlow, (() => {
           method: step.method, headers: built.headers, body, signal: controller.signal,
           credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer"
         });
+        phase = "response";
         const headers = Object.fromEntries(response.headers);
         step.response = {httpStatus: response.status, headers};
         responses.set(node.id, {headers});
@@ -143,7 +158,8 @@ Object.assign(APIFlow, (() => {
         } else {
           step.status = error.missingInput && !flow.settings.stopOnError && flow.links.some(link => link.to === node.id) ? "Skipped" : "Failed";
           step.error = timedOut ? "Request timed out. The API may already have processed the request." :
-            phase === "network" ? "Fetch failed. The browser could not distinguish access/CORS, TLS, network, or a blocked redirect." :
+            phase === "network" ? fetchFailure(step.request?.url) :
+            phase === "response" ? "An HTTP response was received, but reading its body failed: "+error.message :
             error instanceof TypeError ? "Invalid request configuration, header, or URL encoding." : error.message;
         }
       } finally {
@@ -158,5 +174,5 @@ Object.assign(APIFlow, (() => {
     session.completedAt = new Date().toISOString();
     publish();
   }
-  return {limits, bodyText, execute, wireBody};
+  return {limits, bodyText, execute, wireBody, mixedContentRisk, fetchFailure};
 })());

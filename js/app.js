@@ -405,6 +405,49 @@
     }
     refreshCanvasStatuses();
   }
+  function editServerAddress(node) {
+    if (session) return;
+    const original = A.findEndpoint(apiIndex,{...node,serverOverride:undefined});
+    const current = endpoint(node);
+    if (!original || !current) return;
+    const address = input(node.serverOverride || original.baseUrl || "",{type:"url",maxlength:4096,spellcheck:"false"});
+    const same = checkbox("Apply to existing nodes in this API with the same documented server and no separate override",false);
+    const status = note("");
+    const https = btn("Use HTTPS",()=>{
+      try {
+        const url = new URL(address.value);
+        if (url.protocol !== "http:") throw Error("Enter an HTTP address first.");
+        url.protocol = "https:";
+        address.value = url.href;
+        status.textContent = "Check that this HTTPS address is supported by the service before running.";
+      } catch(error) { status.textContent = error.message; }
+    });
+    const apply = override => {
+      const candidates = [node];
+      if (same.control.checked && original.baseUrl) for (const other of flow.nodes) {
+        if (other === node || other.doc !== node.doc || other.serverOverride) continue;
+        if (A.findEndpoint(apiIndex,other)?.baseUrl === original.baseUrl) candidates.push(other);
+      }
+      for (const candidate of candidates) {
+        if (override) candidate.serverOverride = override;
+        else delete candidate.serverOverride;
+      }
+      changed();
+      dialog.close();
+      renderDetails();
+      notify("Server address updated for "+candidates.length+" node(s).");
+    };
+    modal("Server Address · "+operationLabel(current),el("div",{class:"stack"},[
+      note("Documented address: "+(original.baseUrl || "(not available)")),
+      note(current.soap ? "Enter the complete SOAP service URL, not the WSDL URL." : "Enter the REST base URL including its base path, not the individual endpoint."),
+      field("Server address",address),
+      https,status,same.label,
+      note("Only use addresses you trust. Requests go directly from this browser; this does not bypass CORS or TLS restrictions.",true)
+    ]),[
+      {text:"Reset to Document",action:()=>apply(undefined)},
+      {text:"Save Server Address",primary:true,action:()=>apply(A.serverOverride(address.value))}
+    ]);
+  }
   function renderDetails() {
     const root = $("details");
     const node = nodeById(selected);
@@ -434,6 +477,11 @@
     root.replaceChildren(
       el("div", {class:"row"}, [methodTag(item.method), el("code", {text:item.path})]),
       el("h3", {text:item.name}), note(docById(node.doc).name),
+      el("div",{class:"stack"},[
+        note("Server: "+(item.baseUrl || "(not available)")),
+        A.mixedContentRisk(item.baseUrl) ? note("HTTP from an HTTPS page may be blocked as Mixed Content.",true) : null,
+        btn("Server Address",()=>editServerAddress(node),{disabled:Boolean(session)})
+      ]),
       !A.preceding(flow,node.id).length ? btn("Enter Request Data", () => openRequestData(node), {class:"primary", disabled:Boolean(session)}) : null,
       btn("Edit Field Mappings", () => openMapping(node), {class:A.preceding(flow,node.id).length ? "primary" : "", disabled:Boolean(session)}),
       note((node.soapRequestXml ? "Saved SOAP XML request · " : "")+node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
@@ -1055,6 +1103,7 @@
       el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
       note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
+      [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
       stop.label, field("Step timeout (milliseconds)", timeout)
     ]), [{text:"Run Flow", primary:true, action:() => {
       if (session) return;

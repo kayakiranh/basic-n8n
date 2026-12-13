@@ -57,3 +57,7 @@ Local dependencies and their licenses are included under `vendor/`: js-yaml for 
 ### Petstore JSON mapping notes
 
 OpenAPI 3.1 and Swagger 2.0 Petstore contracts are regression references. JSON response variants are preferred for structured mapping; a captured response exposes actual array indices. Dynamic dictionary keys can be entered explicitly (e.g. /available for inventory, when present). Undocumented responses are not synthesized. A response with no body has no body fields. JSON examples inconsistent with declared shapes are ignored. Existing manual array/body mappings can be split when mapping a child; existing sibling data is retained. Binary and REST XML request bodies remain inspection-only.
+
+### Browser fetch failures
+
+The imported API contract URL and the execution server URL are different. Both public Petstore regression documents declare `http://petstore.swagger.io/v2`, which may be blocked from an HTTPS page. Select a node → **Server Address** → **Use HTTPS** (only if the actual service supports HTTPS) → **Save Server Address**. Optionally apply to other existing nodes in the same API with the same documented server. For SOAP use the full service URL, not the WSDL URL. The override is stored in flow JSON, and the run review lists actual destinations. CORS must be allowed by the server; inspect browser Console and Network/OPTIONS. Redirects remain blocked, no proxy is added, and no-cors is not used because mapping requires a readable response.

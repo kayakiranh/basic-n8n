@@ -86,6 +86,7 @@ Object.assign(APIFlow, (() => {
       }).map(normalizeMapping);
       APIFlow.validateMappings(mappings);
       const requestExample = normalizeRequestExample(node.requestExample);
+      const serverOverride = node.serverOverride === undefined ? undefined : APIFlow.serverOverride(node.serverOverride);
       let soapRequestXml;
       if (node.soapRequestXml !== undefined) {
         assert(typeof node.soapRequestXml === "string" && node.soapRequestXml.length <= limits.request &&
@@ -96,7 +97,8 @@ Object.assign(APIFlow, (() => {
       }
       return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}),
         x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid, ...(requestExample?.length ? {requestExample} : {}),
-        ...(soapRequestXml !== undefined ? {soapRequestXml} : {})};
+        ...(soapRequestXml !== undefined ? {soapRequestXml} : {}),
+        ...(serverOverride !== undefined ? {serverOverride} : {})};
     });
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
