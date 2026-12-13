@@ -21,3 +21,9 @@ Expected contract checks:
 - Petstore: nested DTOs, arrays and form request fields; file fields are inspection-only.
 - HTTPBin: many endpoints intentionally have no declared response schema. Use a captured response or add an example; do not invent response properties.
 - A successful import does not prove the service is reachable, safe to execute, or CORS-enabled. Public contracts may reference unavailable endpoints. 
+
+## DNE Calculator (external XSD)
+
+- WSDL: https://raw.githubusercontent.com/sriharsha-ved/CalculatorWS/master/DNE-Calculator.wsdl
+- XSD: https://raw.githubusercontent.com/sriharsha-ved/CalculatorWS/master/DNE-Calculator_InlineSchema1.xsd
+- Expected: Add, Subtract, Multiply and Divide under both SOAP 1.1 and 1.2. Every request has intA/intB, every response has its operation-specific Result field. Generated XML should use http://tempuri.org/ as operation namespace and the selected SOAP envelope version. The SOAP 1.2 address is a relative proxy path and is not a verified callable service from GitHub Raw; the SOAP 1.1 address uses HTTP and may be blocked by browser mixed-content/CORS policies.

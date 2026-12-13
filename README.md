@@ -34,6 +34,8 @@ Use **Update** in the API Library to fetch a definition again or replace its URL
 
 ## SOAP
 
+For a start SOAP node, **Enter Request Data** opens a formatted XML envelope generated from the selected WSDL binding. Edit it directly or paste a standalone request element; the editor validates XML syntax, SOAP version and operation namespace. Saved XML (including attributes and SOAP headers) is retained in flow JSON and sent as XML without JSON conversion. Additional HTTP headers are edited separately. Body field mappings and raw XML are mutually exclusive; explicitly replace the saved XML in Configure Mapping to switch to body field mappings. XML validation is structural, not full XSD validation. Re-fetch older WSDL imports using Update to resolve accessible XSD includes.
+
 APIFlow reads WSDL 1.1 document/literal bindings for SOAP 1.1 and 1.2. It uses the service port address and operation action from the WSDL. Use a self-contained WSDL URL with inline definitions and schemas, such as a `?singleWsdl` URL when the service exposes one. Same-origin XSD imports and includes are expanded when accessible through CORS, within depth, count, time and document size limits. Unresolved dependencies and external WSDL imports are reported in the API Library. Inherited complex types, nested element groups and simple-type restrictions are expanded; XML attributes and complex group ordering still require manual review.
 
 Map fields inside the SOAP body wrapper. For example, map the target `/id` to populate the `id` element inside the operation's request element. Response mappings also start inside the SOAP body wrapper. Execution shows the actual request and response XML. A SOAP Fault marks the step as failed even when the HTTP status is 200.

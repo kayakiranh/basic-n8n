@@ -255,34 +255,64 @@ Object.assign(APIFlow, (() => {
     if (!endpoints.length) throw Error("No supported document/literal SOAP operations in this WSDL.");
     return {endpoints,name:nameOf(root) || nameOf(child(root,WSDL,"service")),warnings:[...warnings]};
   }
-  function encodeSoap(endpoint, data, headers) {
+  function soapHeaders(endpoint,headers) {
     const soap = endpoint.soap;
-    const {local,ns} = soap.requestRoot;
-    const escape = value => String(value).replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[char]);
-    const fieldMap = new Map(endpoint.request.map(field => [split(field.path),field]));
-    function element(name, value, path, namespace) {
-      if (!xmlName(name)) throw Error("Invalid XML element name in SOAP mapping.");
-      const field = fieldMap.get(split(path));
-      const childNamespace = field?.namespace ?? namespace;
-      if (Array.isArray(value)) return value.map(item => element(name,item,[...path,0],childNamespace)).join("");
-      const opening = "<" + name + ' xmlns="' + escape(childNamespace) + '"';
-      if (value === null) return opening + ' xsi:nil="true"/>';
-      const fields = Object.entries(value && typeof value === "object" ? value : {});
-      const order = new Map(endpoint.request.filter(field => field.path.length === path.length + 1 &&
-        field.path.slice(0,-1).every((part,index) => part === path[index])).map((field,index) => [field.path.at(-1),index]));
-      fields.sort(([a],[b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
-      const content = record(value) ? fields.map(([key,item]) => element(key,item,[...path,key],childNamespace)).join("") :
-        value === undefined ? "" : escape(value);
-      return opening + ">" + content + "</" + name + ">";
-    }
-    if (Array.isArray(data)) throw Error("A SOAP body must have a single document element.");
     if (soap.version === "1.1") {
       if (!headers.has("content-type")) headers.set("Content-Type","text/xml; charset=utf-8");
       if (!headers.has("soapaction")) headers.set("SOAPAction",'"' + soap.action + '"');
     } else if (!headers.has("content-type")) {
       headers.set("Content-Type",'application/soap+xml; charset=utf-8' + (soap.action ? '; action="' + soap.action + '"' : ""));
     }
-    return '<s:Envelope xmlns:s="' + soap.envelope + '" xmlns:xsi="' + XSI + '"><s:Body>' + element(local,data,[],ns) + '</s:Body></s:Envelope>';
+  }
+  function normalizeSoapRequestXml(endpoint,text) {
+    if (!endpoint?.soap || typeof text !== "string" || !text.trim()) throw Error("Enter a SOAP XML request.");
+    if (new TextEncoder().encode(text).length > APIFlow.limits.request) throw Error("SOAP XML request exceeds the request size limit.");
+    const raw = text.trim().replace(/^\uFEFF/,"");
+    const root = xml(raw);
+    const transport = bindings.find(item => root.namespaceURI === item.envelope && root.localName === "Envelope");
+    let payload = root;
+    if (transport) {
+      if (transport.envelope !== endpoint.soap.envelope) throw Error("SOAP envelope version does not match the WSDL binding.");
+      const bodies = children(root,transport.envelope,"Body"), headers = children(root,transport.envelope,"Header");
+      if (bodies.length !== 1 || bodies[0].children.length !== 1 || headers.length > 1 ||
+        [...root.children].some(node => node !== bodies[0] && node !== headers[0]) ||
+        headers.length && root.children[0] !== headers[0]) throw Error("SOAP Envelope must contain one Body with one request element and at most one preceding Header.");
+      payload = bodies[0].firstElementChild;
+    }
+    const expected = endpoint.soap.requestRoot;
+    if (!payload || payload.localName !== expected.local || (payload.namespaceURI || "") !== expected.ns) throw Error("Expected WSDL request element "+expected.local+" in namespace "+(expected.ns || "(none)")+".");
+    if (transport) return raw;
+    const wrapped = '<s:Envelope xmlns:s="'+endpoint.soap.envelope+'" xmlns:xsi="'+XSI+'">\n  <s:Body>\n    '+
+      new XMLSerializer().serializeToString(payload)+'\n  </s:Body>\n</s:Envelope>';
+    if (new TextEncoder().encode(wrapped).length > APIFlow.limits.request) throw Error("SOAP XML request exceeds the request size limit.");
+    return wrapped;
+  }
+  function encodeSoap(endpoint, data, headers, formatted = false) {
+    const soap = endpoint.soap;
+    const {local,ns} = soap.requestRoot;
+    const escape = value => String(value).replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[char]);
+    const fieldMap = new Map(endpoint.request.map(field => [split(field.path),field]));
+    const indent = depth => formatted ? "  ".repeat(depth) : "";
+    const newline = formatted ? "\n" : "";
+    function element(name, value, path, namespace, depth = 2, inherited = null) {
+      if (!xmlName(name)) throw Error("Invalid XML element name in SOAP mapping.");
+      const field = fieldMap.get(split(path));
+      const childNamespace = field?.namespace ?? namespace;
+      if (Array.isArray(value)) return value.map(item => element(name,item,[...path,0],childNamespace,depth,inherited)).join(newline);
+      const opening = indent(depth) + "<" + name + (inherited !== childNamespace ? ' xmlns="' + escape(childNamespace) + '"' : "");
+      if (value === null) return opening + ' xsi:nil="true"/>';
+      const fields = Object.entries(value && typeof value === "object" ? value : {});
+      const order = new Map(endpoint.request.filter(field => field.path.length === path.length + 1 &&
+        field.path.slice(0,-1).every((part,index) => part === path[index])).map((field,index) => [field.path.at(-1),index]));
+      fields.sort(([a],[b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+      const content = record(value) ? fields.map(([key,item]) => element(key,item,[...path,key],childNamespace,depth+1,childNamespace)).filter(Boolean).join(newline) :
+        value === undefined ? "" : escape(value);
+      return opening + ">" + (record(value) && content && formatted ? newline+content+newline+indent(depth) : content) + "</" + name + ">";
+    }
+    if (Array.isArray(data)) throw Error("A SOAP body must have a single document element.");
+    soapHeaders(endpoint,headers);
+    return '<s:Envelope xmlns:s="' + soap.envelope + '" xmlns:xsi="' + XSI + '">' + newline +
+      indent(1)+'<s:Body>'+newline+element(local,data,[],ns)+newline+indent(1)+'</s:Body>'+newline+'</s:Envelope>';
   }
   function soapExampleFields(endpoint, text, request) {
     const root = xml(text);
@@ -363,5 +393,5 @@ Object.assign(APIFlow, (() => {
     }
     return {data:value(payload,[],0)};
   }
-  return {inspectSoap, encodeSoap, decodeSoap, soapExampleFields, expandSoapSchemas};
+  return {inspectSoap, encodeSoap, decodeSoap, soapExampleFields, expandSoapSchemas, normalizeSoapRequestXml, soapHeaders};
 })());

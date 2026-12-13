@@ -38,7 +38,7 @@
   let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
   const endpoint = node => A.findEndpoint(apiIndex,node);
-  const operationLabel = (item, fallback = "") => item?.soap ? item.name : item?.path ?? fallback;
+  const operationLabel = (item, fallback = "") => item?.soap ? item.name + " · SOAP " + item.soap.version : item?.path ?? fallback;
   const nodeById = id => flow.nodes.find(node => node.id === id);
   const docById = id => flow.documents.find(doc => doc.id === id);
   const dialog = $("dialog");
@@ -387,7 +387,7 @@
       el("h3", {text:item.name}), note(docById(node.doc).name),
       !A.preceding(flow,node.id).length ? btn("Enter Request Data", () => openRequestData(node), {class:"primary", disabled:Boolean(session)}) : null,
       btn("Edit Field Mappings", () => openMapping(node), {class:A.preceding(flow,node.id).length ? "primary" : "", disabled:Boolean(session)}),
-      note(node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
+      note((node.soapRequestXml ? "Saved SOAP XML request · " : "")+node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
       negative.label, note("For negative tests, allow missing fields or invalid values. A usable URL is still required."),
       el("hr", {class:"divider"}),
       connectionList(node),
@@ -450,6 +450,7 @@
   function openRequestData(node) {
     const item = endpoint(node);
     if (!item || session || A.preceding(flow,node.id).length) return;
+    if (item.soap) return openSoapRequestData(node,item);
     const data = A.manualRequestData(node,item);
     const template = A.requestTemplate(item,node.requestExample || []);
     const controls = new Map();
@@ -463,7 +464,7 @@
     const names = {path:"Path parameters (JSON object)",query:"Query parameters (JSON object)",header:"Request headers (JSON object)",body:item.soap ? "SOAP body fields (JSON object)" : "Request body (JSON)"};
     const content = el("div",{class:"stack"},[
       note("Enter actual request values for the first node. These values are saved in the flow JSON and sent when the flow runs. Leave an optional field out; a blank body means no body."),
-      note("Use JSON strings in quotes, numbers and booleans without quotes. For SOAP, enter the fields inside the WSDL body wrapper; the XML envelope is generated automatically."),
+      note("Use JSON strings in quotes, numbers and booleans without quotes."),
       btn("Fill empty editors with schema template",() => {
         for (const [location,control] of controls) {
           if ((!control.value.trim() || location !== "body" && control.value.trim() === "{}") && A.own(template,location)) control.value = A.pretty(template[location]);
@@ -486,11 +487,59 @@
       notify("Request data saved.");
     }}]);
   }
+  function openSoapRequestData(node,item) {
+    const requestExample = node.requestExample || [];
+    const merged = {...item,request:A.mergeFields(item.request,requestExample)};
+    const data = A.manualRequestData(node,item);
+    const template = A.requestTemplate(item,requestExample);
+    const generate = body => A.encodeSoap(merged,body,new Headers(),true);
+    const xmlInput = textarea(node.soapRequestXml || generate(A.own(data,"body") ? data.body : template.body),{
+      rows:18,maxlength:A.limits.request,spellcheck:"false",wrap:"off","aria-label":"SOAP XML request"
+    });
+    const headerInput = textarea(A.pretty(data.header),{rows:4,maxlength:A.limits.request,spellcheck:"false"});
+    const message = note("");
+    message.setAttribute("role","status");
+    const validate = () => A.normalizeSoapRequestXml(item,xmlInput.value);
+    const content = el("div",{class:"stack"},[
+      note("Edit the actual SOAP XML envelope. Namespaces, XML attributes, SOAP Header and body element order are preserved. A standalone WSDL request element is automatically wrapped in the correct envelope."),
+      note("SOAP "+item.soap.version+" · "+item.soap.requestRoot.local+" · "+(item.soap.requestRoot.ns || "(no namespace)")),
+      el("div",{class:"row"},[
+        btn("Generate WSDL XML Template",()=>{
+          if (xmlInput.value.trim() && !window.confirm("Replace the current XML with the WSDL template?")) return;
+          xmlInput.value = generate(template.body);
+          message.textContent = "Template generated. Replace placeholder values before running.";
+        }),
+        btn("Validate XML",()=>{
+          try { validate(); message.textContent = "XML is well-formed and matches the SOAP envelope and operation."; }
+          catch(error) { message.textContent = error.message; }
+        })
+      ]),
+      field("SOAP Request (XML)",xmlInput),
+      field("Additional HTTP headers (JSON object)",headerInput),
+      note("Content-Type and SOAPAction are generated from the WSDL unless supplied. SOAP envelope headers belong inside the XML."),
+      message
+    ]);
+    modal("Enter Request Data · SOAP "+item.name,content,[{text:"Save XML Request",primary:true,action:()=>{
+      const raw = validate();
+      const headers = headerInput.value.trim() ? A.parse(headerInput.value) : {};
+      const mappings = A.manualRequestMappings({path:{},query:{},header:headers},item);
+      const examples = A.normalizeRequestExample(A.soapExampleFields(item,raw,true));
+      node.mappings = mappings;
+      node.requestExample = examples;
+      node.soapRequestXml = raw;
+      changed();
+      dialog.close();
+      renderDetails();
+      notify("SOAP XML request saved.");
+    }}]);
+  }
   function openMapping(node) {
     const item = endpoint(node);
     const earlier = A.preceding(flow, node.id);
     const stepNumbers = new Map(A.executionOrder(flow).map((entry,index) => [entry.id,index+1]));
     const mappings = structuredClone(node.mappings);
+    const replaceXml = checkbox("Replace saved XML with generated field mappings (XML headers and attributes will not be retained)",false);
+    const hasBodyMappings = () => mappings.some(mapping => mapping.location === "body");
     let requestExample = structuredClone(node.requestExample || []);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
@@ -730,7 +779,7 @@
       ])));
       updateTrees();
       try {
-        const result = A.request({...node,mappings,requestExample}, item, new Map(), true);
+        const result = A.request({...node,mappings,requestExample,...(hasBodyMappings() ? {soapRequestXml:undefined} : {})}, item, new Map(), true);
         preview.textContent = A.pretty({url:result.url, headers:result.headers, body:result.body, warnings:result.warnings});
       } catch (error) { preview.textContent = error instanceof TypeError ? "Invalid request configuration." : error.message; }
     }
@@ -791,6 +840,8 @@
         el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), loadRequest, right])
       ]),
       samplePanel,
+      node.soapRequestXml ? note("This node uses a saved XML request. Header-only mappings preserve it; adding body mappings requires explicitly replacing it.",true) : null,
+      node.soapRequestXml ? replaceXml.label : null,
       el("div", {class:"two"}, [field("Target location", location), field("Target JSON pointer", target)]),
       field("Source", kind), responseField, headerField, valueField, bearer.label,
       note('Array source examples: /accounts/0/id or /accounts/[type="CHECKING"]/id. Use an empty pointer for the entire JSON value.'),
@@ -799,6 +850,10 @@
       el("details", {}, [el("summary", {text:"Request preview"}), preview])
     ]);
     modal("Configure Mapping · " + node.method + " " + operationLabel(item), content, [{text:"Save Mappings", primary:true, action:() => {
+      if (node.soapRequestXml && hasBodyMappings()) {
+        if (!replaceXml.control.checked) throw Error("Confirm replacing the saved XML before saving body mappings.");
+        delete node.soapRequestXml;
+      }
       node.mappings = mappings;
       node.requestExample = requestExample;
       changed();
