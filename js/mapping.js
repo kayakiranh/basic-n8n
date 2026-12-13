@@ -75,6 +75,7 @@ Object.assign(APIFlow, (() => {
     const valueFor = fieldValue;
     const bodyFields = fields.filter(field => field.location === "body");
     for (const field of fields) {
+      if (field.unsupported || field.format === "binary") continue;
       if (field.location !== "body") data[field.location][field.path[0]] = valueFor(field);
       else if (!bodyFields.some(other => other.path.length > field.path.length && prefix(field.path,other.path))) {
         try { data.body = put(data.body,valueFor(field),field.path,bodyFields); } catch { /* Conflicting alternatives require manual input. */ }
@@ -89,9 +90,9 @@ Object.assign(APIFlow, (() => {
       if (!record(data[location])) throw Error(location + " values must be a JSON object.");
       for (const [name,value] of Object.entries(data[location])) add(location,[name],value);
     }
-    // Preserve arrays as whole values, including empty arrays and objects.
+    // Keep array indices editable as individual mappings; empty containers retain their shape.
     function body(value,path) {
-      if (record(value) && Object.keys(value).length) {
+      if ((record(value) || Array.isArray(value)) && Object.keys(value).length) {
         for (const [key,child] of Object.entries(value)) body(child,[...path,key]);
       } else add("body",path,value);
     }
@@ -125,6 +126,34 @@ Object.assign(APIFlow, (() => {
       item === "integer" ? Number.isInteger(value) :
       item === "array" ? Array.isArray(value) :
       item === "object" ? record(value) : value !== null && typeof value === item);
+  }
+  function upsertMapping(mappings,clean) {
+    const next = [];
+    for (const old of mappings) {
+      if (old.location !== clean.location) { next.push(old); continue; }
+      if (old.location === "header" && String(old.path[0]).toLowerCase() === String(clean.path[0]).toLowerCase() ||
+          old.path.length === clean.path.length && prefix(old.path,clean.path)) continue;
+      if (old.kind === "omit" || clean.kind === "omit") { next.push(old); continue; }
+      if (prefix(old.path,clean.path)) {
+        if (old.kind !== "manual") throw Error("Remove the parent response mapping before mapping one of its children.");
+        // Split only the existing manual parent, retaining every sibling value.
+        function split(value,path) {
+          if (prefix(clean.path,path)) return;
+          if (!prefix(path,clean.path)) {
+            next.push(APIFlow.normalizeMapping({...old,path,value}));
+            return;
+          }
+          if (record(value) || Array.isArray(value)) for (const [key,child] of Object.entries(value)) split(child,[...path,key]);
+        }
+        split(old.value,old.path);
+      } else if (prefix(clean.path,old.path)) {
+        throw Error("Remove existing child mappings before replacing their parent.");
+      } else next.push(old);
+    }
+    next.push(clean);
+    validateMappings(next);
+    if (next.length > 180) throw Error("A node can have at most 180 mappings.");
+    return next;
   }
   function validateMappings(mappings) {
     for (const [index, one] of mappings.entries()) {
@@ -260,6 +289,8 @@ Object.assign(APIFlow, (() => {
       const value = field.location === "body" ? read(body, field.path) : field.location === "header" ? headers.get(name) ?? MISSING : query.has(name) ? query.get(name) : MISSING;
       if (value === MISSING && (field.location !== "body" || parent !== MISSING && parent != null)) warnings.push("Required field missing: " + field.location + pointer(field.path));
     }
+    if (endpoint.unsupportedBody && (body !== undefined || endpoint.bodyRequired)) errors.push("This request body media type is not supported. JSON or scalar form data is required.");
+    if (endpoint.preferJson && !headers.has("accept")) headers.set("Accept","application/json");
     if (endpoint.bodyRequired && body === undefined && rawSoap === undefined) warnings.push("The endpoint requires a request body.");
     if (warnings.some(message => message.startsWith("Required") || message.startsWith("The endpoint requires")) && !node.allowInvalid && !preview) errors.push("Required inputs are missing. Enable negative testing to send an incomplete request.");
     if (["GET", "HEAD"].includes(endpoint.method) && body !== undefined) errors.push(endpoint.method + " requests cannot carry a body.");
@@ -282,5 +313,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, pointer, parsePath, read, preceding, chain, executionOrder, canConnect, MAX_LINKS, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue};
+  return {MISSING, pointer, parsePath, read, preceding, chain, executionOrder, canConnect, MAX_LINKS, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue, upsertMapping};
 })());

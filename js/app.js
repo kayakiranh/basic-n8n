@@ -482,7 +482,8 @@
     const root = {children:new Map()};
     for (const field of fields) {
       let branch = root;
-      for (const part of field.path) {
+      for (const raw of field.path) {
+        const part = String(raw);
         if (!branch.children.has(part)) branch.children.set(part, {children:new Map()});
         branch = branch.children.get(part);
       }
@@ -696,7 +697,7 @@
       if (operation?.soap) {
         try { return A.soapExampleFields(operation,body,false); } catch { return []; }
       }
-      const fields = A.exampleFields(body);
+      const fields = A.exampleFields(body,true);
       return fields;
     }
     let captured = [];
@@ -712,10 +713,13 @@
       source.disabled = !earlier.length;
       responsePart.disabled = loadExample.disabled = !candidate;
       const successful = candidate?.responses.findIndex(response => /^2(?:\d\d|XX)$/i.test(response.status) && response.fields.length > 0) ?? -1;
-      const usable = successful >= 0 ? successful : candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
-      if (usable >= 0) variants.value = String(usable);
-      else if (captured.length) variants.value = "captured";
+      const successWithoutSchema = candidate?.responses.findIndex(response=>/^2(?:\d\d|XX)$/i.test(response.status)) ?? -1;
+      const usable = candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
+      if (captured.length) variants.value = "captured";
+      else if (successful >= 0) variants.value = String(successful);
       else if (samples.has(source.value)) variants.value = "sample";
+      else if (successWithoutSchema >= 0) variants.value = String(successWithoutSchema);
+      else if (usable >= 0) variants.value = String(usable);
     }
     function openSample(side,id) {
       sampleSide = side;
@@ -776,11 +780,23 @@
         left.replaceChildren(...names.filter(name => name.includes(q)).map(name => draggableSource(name,undefined,name)),
           note(earlier.length ? "Select a header or enter its name manually. The API must expose the header to the browser." : "Response headers are preview-only until another node is connected."));
       } else {
-        left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
+        const dynamicSource = field => {
           const path = A.pointer(field.path);
-          return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
-        }) : [note("No response fields declared for this status/media type. Add an example, run the flow to capture its response, or map the entire response if a body is returned."),
-          draggableSource("(entire response · undocumented)","")]);
+          const label = (path || "(entire response)") + (field.type ? " · " + field.type : "") + (A.own(field,"example") ? " · "+String(A.pretty(field.example)).slice(0,70) : "");
+          if (!field.dictionary) return draggableSource(label,path);
+          const key = input("",{placeholder:"Actual dictionary key",maxlength:200,"aria-label":"Dictionary key for "+(path || "response")});
+          return el("div",{class:"stack"},[draggableSource(label,path),el("div",{class:"row"},[key,btn("Select key",()=>{
+            try {
+              if (!key.value.trim()) throw Error("Enter an actual dictionary key.");
+              selectSource(A.pointer([...field.path,A.checkKey(key.value)]));
+              updateTrees();
+            } catch(error) { message.textContent=error.message; }
+          },{disabled:!earlier.length})])]);
+        };
+        if (sources?.length) left.replaceChildren(schemaTree(sources.filter(match),dynamicSource));
+        else if (variant?.noBody) left.replaceChildren(note("This response has no declared body. Select Headers or another response; add an example only if your actual service returns a body."));
+        else left.replaceChildren(note(variant?.rawOnly ? "This media type is available as raw text only. Select the JSON response variant for structured fields." : "No response fields declared. Add a JSON example or capture a real response."),
+          draggableSource("(entire response · undocumented)",""));
         if (!earlier.length) left.append(note("Preview only. Connect this node to a later node to map its response."));
       }
       const groups = new Map();
@@ -795,7 +811,9 @@
         schemaTree(fields, field => {
           const path = A.pointer(field.path);
           const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
-          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (field.format === "binary" ? " · file (inspection only)" : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
+          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (field.format === "binary" || field.unsupported ? " · inspection only" : "") + (mapped ? " ✓" : ""), () => {
+            try { editTarget(field); message.textContent = ""; } catch(error) { message.textContent = error.message; }
+          }, {class:entryKey(field) === targetKey() ? "chosen" : ""});
           button.addEventListener("dragover", event => { if (event.dataTransfer.types.includes("application/x-apiflow-mapping")) event.preventDefault(); });
           button.addEventListener("drop", event => {
             event.preventDefault();
@@ -844,11 +862,7 @@
         else mapping.sourcePath = A.parsePath(sourcePath.value, true);
       }
       const clean = A.normalizeMapping(mapping);
-      const existing = mappings.findIndex(mapping => entryKey(mapping) === entryKey(clean));
-      const next = mappings.filter((_, index) => index !== existing);
-      next.push(clean);
-      A.validateMappings(next);
-      if (next.length > 180) throw Error("A node can have at most 180 mappings.");
+      const next = A.upsertMapping(mappings,clean);
       mappings.splice(0, mappings.length, ...next);
       pickedSource = false;
       message.textContent = "";
@@ -863,7 +877,13 @@
       updateTrees();
     };
     responsePart.onchange = () => { if (earlier.length) kind.value = "response"; toggleFields(); updateTrees(); };
-    variants.onchange = updateTrees;
+    variants.onchange = () => {
+      pickedSource = false;
+      sourcePath.value = sourceHeader.value = "";
+      kind.value = "manual";
+      toggleFields();
+      updateTrees();
+    };
     search.oninput = updateTrees;
     filter.onchange = updateTrees;
     kind.onchange = () => { pickedSource = kind.value === "response"; toggleFields(); };
