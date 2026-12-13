@@ -209,6 +209,8 @@ Object.assign(APIFlow, (() => {
   function request(node, endpoint, responses, preview = false) {
     validateMappings(node.mappings);
     if (!endpoint.baseUrl) throw Error("The API definition does not provide a usable HTTP(S) server for this operation.");
+    const rawSoap = node.soapRequestXml;
+    if (rawSoap !== undefined && (!endpoint.soap || node.mappings.some(mapping => mapping.location === "body"))) throw Error("Saved SOAP XML cannot be combined with body mappings. Replace it explicitly in Configure Mapping.");
     const address = new URL(endpoint.baseUrl);
     const headers = new Headers();
     const query = new URLSearchParams(address.search);
@@ -251,14 +253,14 @@ Object.assign(APIFlow, (() => {
     }
     if (unavailable.length) throw Object.assign(Error(unavailable.join(" ")), {missingInput: true, mappings: mapped, warnings});
     for (const field of endpoint.request) {
-      if (!field.required || field.location === "path") continue;
+      if (!field.required || field.location === "path" || rawSoap !== undefined && field.location === "body") continue;
       const name = field.path[0];
       const parentPath = field.path.slice(0, -1);
       const parent = read(body, parentPath);
       const value = field.location === "body" ? read(body, field.path) : field.location === "header" ? headers.get(name) ?? MISSING : query.has(name) ? query.get(name) : MISSING;
       if (value === MISSING && (field.location !== "body" || parent !== MISSING && parent != null)) warnings.push("Required field missing: " + field.location + pointer(field.path));
     }
-    if (endpoint.bodyRequired && body === undefined) warnings.push("The endpoint requires a request body.");
+    if (endpoint.bodyRequired && body === undefined && rawSoap === undefined) warnings.push("The endpoint requires a request body.");
     if (warnings.some(message => message.startsWith("Required") || message.startsWith("The endpoint requires")) && !node.allowInvalid && !preview) errors.push("Required inputs are missing. Enable negative testing to send an incomplete request.");
     if (["GET", "HEAD"].includes(endpoint.method) && body !== undefined) errors.push(endpoint.method + " requests cannot carry a body.");
     const path = endpoint.path.replace(/\{([^{}]+)\}/g, (_, name) => {
@@ -267,7 +269,10 @@ Object.assign(APIFlow, (() => {
       return encodeSegment("{" + name + "}");
     });
     if (errors.length && !preview) throw Object.assign(Error(errors.join(" ")), {mappings: mapped, warnings});
-    if (endpoint.soap) body = APIFlow.encodeSoap({...endpoint,request:bodyFields},body,headers);
+    if (rawSoap !== undefined) {
+      body = APIFlow.normalizeSoapRequestXml(endpoint,rawSoap);
+      APIFlow.soapHeaders(endpoint,headers);
+    } else if (endpoint.soap) body = APIFlow.encodeSoap({...endpoint,request:bodyFields},body,headers);
     else {
       if (body !== undefined && APIFlow.isMultipart(endpoint.contentType)) {
         if (headers.has("content-type") && !preview) throw Error("Remove the manual Content-Type header for multipart requests; the browser generates the boundary.");

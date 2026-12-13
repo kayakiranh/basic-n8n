@@ -86,8 +86,17 @@ Object.assign(APIFlow, (() => {
       }).map(normalizeMapping);
       APIFlow.validateMappings(mappings);
       const requestExample = normalizeRequestExample(node.requestExample);
+      let soapRequestXml;
+      if (node.soapRequestXml !== undefined) {
+        assert(typeof node.soapRequestXml === "string" && node.soapRequestXml.length <= limits.request &&
+          !mappings.some(mapping => mapping.location === "body"),"Invalid saved SOAP XML request.");
+        const endpoint = APIFlow.findEndpoint(index,node);
+        // Unavailable operations remain editable after an API update; validate against the binding when available.
+        soapRequestXml = endpoint ? APIFlow.normalizeSoapRequestXml(endpoint,node.soapRequestXml) : node.soapRequestXml;
+      }
       return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}),
-        x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid, ...(requestExample?.length ? {requestExample} : {})};
+        x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid, ...(requestExample?.length ? {requestExample} : {}),
+        ...(soapRequestXml !== undefined ? {soapRequestXml} : {})};
     });
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
