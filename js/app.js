@@ -35,7 +35,7 @@
     return {control, label:el("label", {class:"check"}, [control, name])};
   };
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
-  let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
+  let session = null, report = null, canvasReport = null, mappingReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
   // UI-only expansion state; no changes to saved flow JSON.
   const libraryOpen = new Map(), searchOpen = new Map();
@@ -93,7 +93,7 @@
     samples = new Map();
     libraryOpen.clear();
     searchOpen.clear();
-    report = canvasReport = null;
+    report = canvasReport = mappingReport = null;
     currentStep = "";
     $("flow-name").value = flow.name;
     $("flow-desc").value = flow.description;
@@ -221,6 +221,9 @@
     render();
     if (!position) $("nodes").querySelector('[data-node="' + node.id + '"]').scrollIntoView({block:"nearest", inline:"nearest"});
   }
+  function invalidateCaptured(ids) {
+    if (mappingReport) mappingReport = {...mappingReport,steps:mappingReport.steps.filter(step=>!ids.has(step.id))};
+  }
   function canvasStatuses() {
     return new Map((canvasReport?.steps || []).map(step => [step.id,step.status]));
   }
@@ -332,6 +335,7 @@
       if (removeNode) {
         flow.nodes = flow.nodes.filter(item => item !== node);
         samples.delete(node.id);
+        invalidateCaptured(new Set([node.id]));
         if (selected === node.id) selected = "";
       }
       from = "";
@@ -428,6 +432,7 @@
         if (other === node || other.doc !== node.doc || other.serverOverride) continue;
         if (A.findEndpoint(apiIndex,other)?.baseUrl === original.baseUrl) candidates.push(other);
       }
+      invalidateCaptured(new Set(candidates.map(candidate=>candidate.id)));
       for (const candidate of candidates) {
         if (override) candidate.serverOverride = override;
         else delete candidate.serverOverride;
@@ -653,7 +658,7 @@
         variant.headers?.length ? note("Headers: "+variant.headers.join(", ")) : null
       ]);
     });
-    const actual = canvasReport?.steps.find(step=>step.id === node.id)?.response;
+    const actual = mappingReport?.steps.find(step=>step.id === node.id)?.response;
     modal("Request / Response Contract · "+operationLabel(item),el("div",{class:"stack"},[
       el("h3",{text:"Request"}),
       item.requestSchemaUnavailable ? note("WSDL request schema unavailable. Update the WSDL to resolve external XSDs.",true) : null,
@@ -774,7 +779,7 @@
       updateTrees();
     }
     function capturedFields(sourceNode) {
-      const step = canvasReport?.steps.find(step => step.id === sourceNode);
+      const step = mappingReport?.steps.find(step => step.id === sourceNode);
       if (!step?.response || step.response.truncated || step.response.body === undefined) return [];
       const found = nodeById(sourceNode);
       const operation = found && endpoint(found);
@@ -855,7 +860,7 @@
       const sample = responseSample(source.value);
       const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
-      const actual = canvasReport?.steps.find(step=>step.id === source.value)?.response;
+      const actual = mappingReport?.steps.find(step=>step.id === source.value)?.response;
       responsePreview.textContent = "";
       responseNotice.textContent = "";
       if (responsePart.value === "header") {
@@ -873,7 +878,7 @@
       }
       function draggableSource(label, path, header) {
         if (!canMapSource()) return btn(label, () => {
-          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Connect a later node to use this value as a mapping source.";
+          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Select an earlier connected node to map, or connect a later node to this one.";
         }, {title:"Inspect response field (preview only)"});
         const button = btn(label, () => { selectSource(path,header); updateTrees(); }, {draggable:"true",class:pickedSource && (header ? responsePart.value === "header" && sourceHeader.value === header : responsePart.value === "body" && sourcePath.value === path) ? "chosen" : ""});
         button.addEventListener("dragstart", event => {
@@ -1182,13 +1187,13 @@
       dialog.close();
       const run = {cancelled:false,controller:null,transportMode};
       session = run;
-      report = canvasReport = null;
+      report = canvasReport = mappingReport = null;
       currentStep = "";
       viewerOptions = {search:"",raw:false,expanded:true};
       notify("");
       render();
       void A.execute(snapshot, steps, getEndpoint, run, result => {
-        report = canvasReport = result;
+        report = canvasReport = mappingReport = result;
         renderResults();
       }).catch(() => notify("Execution could not finish. Available step results were retained.", true)).finally(() => {
         session = null;
@@ -1231,7 +1236,7 @@
       }})));
   };
   $("clear").onclick = () => {
-    report = canvasReport = null;
+    report = canvasReport = mappingReport = null;
     currentStep = "";
     renderResults();
     refreshControls();
@@ -1273,6 +1278,7 @@
       flow.links = flow.links.filter(link => !nodes.has(link.from) && !nodes.has(link.to));
       canvasReport = null;
       for (const node of nodes) samples.delete(node);
+      invalidateCaptured(nodes);
       if (nodes.has(selected)) selected = "";
       if (nodes.has(from)) from = "";
       const removed = pruneMappings();
@@ -1300,6 +1306,7 @@
         const affected = flow.nodes.filter(node => node.doc === doc.id).map(node => [node,endpoint(node)]);
         flow.documents[index] = updated;
         apiIndex.set(doc.id,api);
+        invalidateCaptured(new Set(affected.map(([node])=>node.id)));
         let missing = 0, changedMappings = 0;
         for (const [node,previous] of affected) {
           const current = endpoint(node);
