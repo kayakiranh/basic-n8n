@@ -191,13 +191,16 @@
     }
     root.replaceChildren(defs);
     const statuses = canvasStatuses();
-    for (const {from, to} of flow.links) {
+    const slot = (edges,edge) => edges.length <= 1 ? 64 : 20 + 48 * edges.indexOf(edge) / (edges.length-1);
+    for (const edge of flow.links) {
+      const {from,to} = edge;
       const start = nodeById(from), end = nodeById(to);
       if (!start || !end) continue;
       const path = svg("path");
       const status = statuses.get(to) || "Pending";
       // End outside the destination card so the arrowhead is not hidden by it.
-      const sx = start.x + 208, sy = start.y + 64, ex = end.x - 3, ey = end.y + 64;
+      const sx = start.x + 208, sy = start.y + slot(flow.links.filter(link => link.from === from),edge);
+      const ex = end.x - 3, ey = end.y + slot(flow.links.filter(link => link.to === to),edge);
       const bend = Math.max(65, Math.abs(sy - ey) / 2);
       path.setAttribute("d", "M" + sx + "," + sy + " C" + (sx + bend) + "," + sy + " " + (ex - bend) + "," + ey + " " + ex + "," + ey);
       path.setAttribute("data-status",status);
@@ -220,11 +223,12 @@
   }
   function connect(to) {
     if (session || !from) return;
-    if (from === to || flow.links.some(link => link.from === from || link.to === to) || A.preceding(flow, from).some(node => node.id === to)) {
-      notify("A connection would create a cycle or reuse an occupied port.", true);
+    if (!A.canConnect(flow,from,to)) {
+      notify("Connection is duplicate, would create a cycle, or exceeds the connection limit.", true);
       return;
     }
     flow.links.push({from, to});
+    canvasReport = null;
     selected = to;
     from = "";
     changed();
@@ -243,10 +247,39 @@
     }
     return removed;
   }
+  function removeEdge(edge) {
+    if (session) return;
+    confirmAction("Remove connection?","Only this connection and mappings that become unreachable will be removed.","Remove Connection",() => {
+      flow.links = flow.links.filter(link => link.from !== edge.from || link.to !== edge.to);
+      canvasReport = null;
+      const removed = pruneMappings();
+      changed();
+      render();
+      notify(removed ? "Removed "+removed+" unreachable response mapping(s)." : "Connection removed.");
+    });
+  }
+  function connectionList(node) {
+    const order = A.executionOrder(flow);
+    const label = id => {
+      const entry = nodeById(id);
+      return "Step "+(order.findIndex(n => n.id === id)+1)+" · "+entry.method+" "+operationLabel(endpoint(entry),entry.path);
+    };
+    const incoming = flow.links.filter(link => link.to === node.id);
+    const outgoing = flow.links.filter(link => link.from === node.id);
+    const list = (name,edges,other) => el("div",{class:"stack"},[
+      el("h3",{text:name+" ("+edges.length+")"}),
+      ...(edges.length ? edges.map(edge => el("div",{class:"row"},[
+        el("span",{class:"path",text:label(edge[other])}),
+        btn("Remove",()=>removeEdge(edge),{disabled:Boolean(session),"aria-label":"Remove connection to "+label(edge[other])})
+      ])) : [note("None")])
+    ]);
+    return el("div",{class:"stack"},[list("Inputs",incoming,"from"),list("Outputs",outgoing,"to")]);
+  }
   function removeConnection(node, removeNode) {
     if (session) return;
     confirmAction(removeNode ? "Delete node?" : "Disconnect node?", "Connections and any response mappings that become unreachable will be removed.", removeNode ? "Delete Node" : "Disconnect", () => {
       flow.links = flow.links.filter(link => link.from !== node.id && link.to !== node.id);
+      canvasReport = null;
       if (removeNode) {
         flow.nodes = flow.nodes.filter(item => item !== node);
         samples.delete(node.id);
@@ -265,7 +298,7 @@
     $("empty").hidden = Boolean(flow.nodes.length);
     $("world").hidden = !flow.nodes.length;
     $("node-count").textContent = flow.nodes.length + (flow.nodes.length === 1 ? " node" : " nodes");
-    for (const [index, node] of flow.nodes.entries()) {
+    for (const [index, node] of A.executionOrder(flow).entries()) {
       const selectNode = () => {
         selected = node.id;
         for (const card of root.children) card.classList.toggle("selected", card.dataset.node === selected);
@@ -275,18 +308,18 @@
       const label = operationLabel(item,node.path) + (item ? "" : " (unavailable)");
       const head = btn("", selectNode, {class:"node-title", "aria-label":"Select " + node.method + " " + label});
       head.append(methodTag(node.method), el("span", {class:"path", text:label, title:label}));
-      const incoming = flow.links.some(link => link.to === node.id);
-      const outgoing = flow.links.some(link => link.from === node.id);
+      const incoming = flow.links.filter(link => link.to === node.id).length;
+      const outgoing = flow.links.filter(link => link.from === node.id).length;
       const card = el("article", {class:"node" + (selected === node.id ? " selected" : ""), "data-node":node.id}, [
         head, el("div", {class:"ports"}, [
-          btn(incoming ? "● In" : "○ In", () => connect(node.id), {disabled:Boolean(session) || !from || incoming || from === node.id, "aria-label":"Connect to step " + (index + 1)}),
+          btn("In "+incoming, () => connect(node.id), {disabled:Boolean(session) || !from || !A.canConnect(flow,from,node.id), title:incoming+" incoming connection(s)", "aria-label":"Connect to step " + (index + 1)}),
           el("span", {class:"node-step","data-step":"Step " + (index + 1),text:"Step " + (index + 1)}),
-          btn(outgoing ? "Out ●" : "Out ○", () => {
+          btn("Out "+outgoing, () => {
             from = from === node.id ? "" : node.id;
-            notify(from ? "Select an input port to connect the next step." : "");
+            notify(from ? "Select any valid In port. This source may have multiple destinations." : "");
             renderCanvas();
             root.querySelector('[data-node="' + node.id + '"] .ports button:last-child').focus();
-          }, {disabled:Boolean(session) || outgoing, "aria-label":"Connect from step " + (index + 1), "aria-pressed":String(from === node.id)})
+          }, {disabled:Boolean(session) || flow.links.length >= A.MAX_LINKS, title:outgoing+" outgoing connection(s)", "aria-label":"Connect from step " + (index + 1), "aria-pressed":String(from === node.id)})
         ])
       ]);
       function move(x, y) {
@@ -340,6 +373,7 @@
         el("h3", {text:"Operation unavailable"}),
         el("code", {text:node.method + " " + node.path}),
         note("The current API definition no longer contains this operation. Update the definition or replace this node."),
+        connectionList(node),
         btn("Delete Node", () => removeConnection(node,true), {class:"danger", disabled:Boolean(session)})
       );
       return;
@@ -356,11 +390,12 @@
       note(node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
       negative.label, note("For negative tests, allow missing fields or invalid values. A usable URL is still required."),
       el("hr", {class:"divider"}),
+      connectionList(node),
       el("div", {class:"row"}, [
-        btn("Disconnect", () => removeConnection(node, false), {disabled:Boolean(session) || !flow.links.some(link => link.from === node.id || link.to === node.id)}),
+        btn("Disconnect All", () => removeConnection(node, false), {disabled:Boolean(session) || !flow.links.some(link => link.from === node.id || link.to === node.id)}),
         btn("Delete Node", () => removeConnection(node, true), {class:"danger", disabled:Boolean(session)})
       ]),
-      note("Use the In and Out ports to connect steps. Arrow keys move a focused node.")
+      note("Use the In and Out ports to add multiple connections. All upstream inputs complete before this node runs. Arrow keys move a focused node.")
     );
   }
   function setZoom(next) {
@@ -454,12 +489,13 @@
   function openMapping(node) {
     const item = endpoint(node);
     const earlier = A.preceding(flow, node.id);
+    const stepNumbers = new Map(A.executionOrder(flow).map((entry,index) => [entry.id,index+1]));
     const mappings = structuredClone(node.mappings);
     let requestExample = structuredClone(node.requestExample || []);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
     const source = select(earlier.length
-      ? earlier.map((entry, index) => [entry.id, (index + 1) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)])
+      ? earlier.map(entry => [entry.id, stepNumbers.get(entry.id) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)])
       : [[node.id, "Current node · response preview"]], earlier.at(-1)?.id || node.id);
     const variants = select([]);
     const responsePart = select([["body","Body"],["header","Headers"]]);
@@ -528,7 +564,13 @@
       if (!mapped) {
         if (!keepResponse) {
           kind.value = "manual";
-          value.value = "";
+          const documented = A.mergeFields(item.request,requestExample).find(entry => entryKey(entry) === entryKey(field)) || field;
+          const existingData = A.manualRequestData({mappings,requestExample},item);
+          const template = A.requestTemplate(item,requestExample);
+          const previous = A.read(existingData[field.location],field.path);
+          const sample = A.read(template[field.location],field.path);
+          value.value = A.pretty(previous !== A.MISSING && previous !== undefined ? previous :
+            sample !== A.MISSING && sample !== undefined ? sample : A.fieldValue(documented));
           bearer.control.checked = false;
         }
       } else if (!keepResponse) {
@@ -557,7 +599,7 @@
         try { return A.soapExampleFields(operation,body,false); } catch { return []; }
       }
       const fields = A.exampleFields(body);
-      return typeof body === "string" && !A.isJson(step.response.headers?.["content-type"] || "") ? [] : fields;
+      return fields;
     }
     let captured = [];
     function fillVariants() {
@@ -619,8 +661,10 @@
       const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
       function draggableSource(label, path, header) {
-        if (!earlier.length) return el("div", {class:"path",text:label});
-        const button = btn(label, () => selectSource(path,header), {draggable:"true"});
+        if (!earlier.length) return btn(label, () => {
+          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Connect a later node to use this value as a mapping source.";
+        }, {title:"Inspect response field (preview only)"});
+        const button = btn(label, () => { selectSource(path,header); updateTrees(); }, {draggable:"true",class:pickedSource && (header ? responsePart.value === "header" && sourceHeader.value === header : responsePart.value === "body" && sourcePath.value === path) ? "chosen" : ""});
         button.addEventListener("dragstart", event => {
           event.dataTransfer.setData("application/x-apiflow-mapping", JSON.stringify({source:source.value,path,header}));
           event.dataTransfer.effectAllowed = "copy";
@@ -637,7 +681,8 @@
         left.replaceChildren(sources?.length ? schemaTree(sources.filter(match), field => {
           const path = A.pointer(field.path);
           return draggableSource((path || "(entire response)") + (field.type ? " · " + field.type : ""),path);
-        }) : note("No response fields declared for this status/media type. Select another response or add a JSON/XML example."));
+        }) : [note("No response fields declared for this status/media type. Add an example, run the flow to capture its response, or map the entire response if a body is returned."),
+          draggableSource("(entire response · undocumented)","")]);
         if (!earlier.length) left.append(note("Preview only. Connect this node to a later node to map its response."));
       }
       const groups = new Map();
@@ -652,7 +697,7 @@
         schemaTree(fields, field => {
           const path = A.pointer(field.path);
           const mapped = mappings.some(mapping => mapping.kind !== "omit" && entryKey(mapping) === entryKey(field));
-          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
+          const button = btn((path || "(entire body)") + (field.required ? " *" : "") + (field.type ? " · " + field.type : "") + (field.format === "binary" ? " · file (inspection only)" : "") + (mapped ? " ✓" : ""), () => editTarget(field), {class:entryKey(field) === targetKey() ? "chosen" : ""});
           button.addEventListener("dragover", event => { if (event.dataTransfer.types.includes("application/x-apiflow-mapping")) event.preventDefault(); });
           button.addEventListener("drop", event => {
             event.preventDefault();
@@ -676,7 +721,7 @@
     function updateSummary() {
       list.replaceChildren(...mappings.map(mapping => el("div", {class:"row"}, [
         btn(mapping.location + (A.pointer(mapping.path) || " (root)") + " · " + (mapping.kind === "response"
-          ? "Step "+(earlier.findIndex(entry => entry.id === mapping.source)+1)+" → "+(mapping.sourceHeader ? "header "+mapping.sourceHeader : A.pointer(mapping.sourcePath) || "(entire response)")
+          ? "Step "+stepNumbers.get(mapping.source)+" → "+(mapping.sourceHeader ? "header "+mapping.sourceHeader : A.pointer(mapping.sourcePath) || "(entire response)")
           : mapping.kind), () => editTarget(mapping, false)),
         btn("Remove", () => {
           mappings.splice(mappings.indexOf(mapping), 1);
@@ -878,7 +923,9 @@
     const stop = checkbox("Stop on Error", snapshot.settings.stopOnError);
     const timeout = input(String(snapshot.settings.timeout), {type:"number", min:100, max:120000, step:1});
     modal("Review Run", el("div", {class:"fields"}, [
-      note("This flow will send " + steps.length + " request(s) to these API base URLs."),
+      note("This flow will send " + steps.length + " request(s) in dependency order. A joined node runs once after all its incoming steps finish."),
+      el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
+      note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
       stop.label, field("Step timeout (milliseconds)", timeout)
     ]), [{text:"Run Flow", primary:true, action:() => {
@@ -971,6 +1018,7 @@
       apiIndex.delete(doc.id);
       flow.nodes = flow.nodes.filter(node => !nodes.has(node.id));
       flow.links = flow.links.filter(link => !nodes.has(link.from) && !nodes.has(link.to));
+      canvasReport = null;
       for (const node of nodes) samples.delete(node);
       if (nodes.has(selected)) selected = "";
       if (nodes.has(from)) from = "";
