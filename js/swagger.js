@@ -58,7 +58,7 @@ Object.assign(APIFlow, (() => {
     const resolved = resolve(root, target, warnings, [...seen, ref]);
     return {value: record(resolved.value) ? {...resolved.value, ...siblings} : resolved.value, seen: resolved.seen};
   }
-  function exampleFields(value) {
+  function exampleFields(value, actualIndices = false) {
     const fields = new Map();
     let visited = 0;
     function visit(part,path) {
@@ -66,9 +66,10 @@ Object.assign(APIFlow, (() => {
       const type = Array.isArray(part) ? "array" : part === null ? "null" : typeof part;
       const key = JSON.stringify(path);
       const previous = fields.get(key);
-      fields.set(key,{path,type:previous && previous.type !== type ? undefined : type,inferred:true});
+      fields.set(key,{path,type:previous && previous.type !== type ? undefined : type,inferred:true,
+        ...(!Array.isArray(part) && !record(part) ? {example:part} : {})});
       if (Array.isArray(part)) {
-        for (const item of part.slice(0,30)) visit(item,[...path,0]);
+        for (const [index,item] of part.slice(0,30).entries()) visit(item,[...path,actualIndices ? index : 0]);
       } else if (record(part)) {
         for (const [name,value] of Object.entries(part)) visit(value,[...path,name]);
       }
@@ -77,13 +78,20 @@ Object.assign(APIFlow, (() => {
     return [...fields.values()];
   }
   function mergeFields(fields, extra) {
-    const known = new Set(fields.map(field => JSON.stringify([field.location,field.path])));
-    return [...fields,...extra.filter(field => {
-      const key = JSON.stringify([field.location,field.path]);
-      if (known.has(key)) return false;
-      known.add(key);
-      return true;
-    })];
+    const result = new Map();
+    for (const field of [...fields,...extra]) {
+      const key = JSON.stringify([field.location || "",field.path.map(String)]);
+      const known = result.get(key);
+      if (!known) result.set(key,field);
+      else if (!own(known,"example") && own(field,"example") && compatibleExample(known.type,field.example)) result.set(key,{...known,example:field.example});
+    }
+    return [...result.values()];
+  }
+  function compatibleExample(type,value) {
+    if (!type || value === null) return true;
+    const types = Array.isArray(type) ? type : [type];
+    return types.some(t=>t === "object" ? record(value) : t === "array" ? Array.isArray(value) :
+      t === "integer" ? Number.isInteger(value) : typeof value === t);
   }
   function mediaExamples(root,media,warnings) {
     const examples = [];
@@ -96,7 +104,19 @@ Object.assign(APIFlow, (() => {
   }
   function fieldsFor(root,schema,warnings,mode,examples = []) {
     const documented = schemaFields(root,schema,warnings).expand(mode);
-    return mergeFields(documented,examples.flatMap(exampleFields));
+    const shape = documented.find(field=>!field.path.length);
+    const valid = examples.filter(example=>example !== undefined && compatibleExample(shape?.type,example));
+    if (valid.length !== examples.filter(example=>example !== undefined).length) warnings.add("An example conflicts with the declared response or request shape and was ignored.");
+    const inferred = valid.flatMap(example=>exampleFields(example)).filter(field=>{
+      // Examples supplement the schema; they cannot add children beneath scalar/array-incompatible paths.
+      for (let i=0;i<field.path.length;i++) {
+        const parent=documented.find(entry=>entry.path.length===i && entry.path.every((part,index)=>String(part)===String(field.path[index])));
+        const part=field.path[i];
+        if (parent?.type === "array" && typeof part !== "number" || parent?.type && !["array","object"].includes(parent.type) && !Array.isArray(parent.type)) return false;
+      }
+      return true;
+    });
+    return mergeFields(documented,inferred);
   }
   function schemaFields(root, schema, warnings) {
     const fields = new Map();
@@ -114,13 +134,14 @@ Object.assign(APIFlow, (() => {
       }
       const declared = Array.isArray(value.type) && value.type.filter(type => type !== "null").length === 1
         ? value.type.find(type => type !== "null") : value.type;
-      const type = declared || (value.properties ? "object" : value.items ? "array" : "");
+      const type = declared || (value.properties || value.additionalProperties ? "object" : value.items ? "array" : "");
       const key = JSON.stringify(path);
       if (type || value.enum || !fields.has(key)) {
         const old = fields.get(key);
         fields.set(key, {path, type: alternative && old?.type && type && old.type !== type ? undefined : type || old?.type, enum: alternative ? old?.enum : value.enum || old?.enum, required: Boolean(!alternative && required || old?.required), nullable: Boolean(value.nullable || value["x-nullable"] || Array.isArray(value.type) && value.type.includes("null") || old?.nullable),
           ...(own(value,"example") ? {example:value.example} : own(value,"default") ? {example:value.default} : own(old,"example") ? {example:old.example} : {}),
-          ...(value.format ? {format:value.format} : old?.format ? {format:old.format} : {})});
+          ...(value.format ? {format:value.format} : old?.format ? {format:old.format} : {}),
+          ...(value.additionalProperties === true || record(value.additionalProperties) ? {dictionary:true} : {})});
       }
       if (Array.isArray(value.allOf)) {
         for (const part of value.allOf) visit(part, path, required, result.seen, mode, depth + 1, alternative);
@@ -129,12 +150,13 @@ Object.assign(APIFlow, (() => {
         if (!Array.isArray(alternatives)) continue;
         for (const part of alternatives) visit(part,path,false,result.seen,mode,depth + 1,true);
       }
-      const examples = [value.example,...(Array.isArray(value.examples) ? value.examples.slice(0,8) : [])];
-      for (const field of examples.flatMap(exampleFields)) {
+      const examples = [value.example,...(Array.isArray(value.examples) ? value.examples.slice(0,8) : [])].filter(example=>example !== undefined && compatibleExample(type,example));
+      for (const field of examples.flatMap(example=>exampleFields(example))) {
         if (fields.size >= 1900) break;
         const examplePath = [...path,...field.path];
         const exampleKey = JSON.stringify(examplePath);
         if (!fields.has(exampleKey)) fields.set(exampleKey,{...field,path:examplePath});
+        else if (!own(fields.get(exampleKey),"example") && own(field,"example")) fields.set(exampleKey,{...fields.get(exampleKey),example:field.example});
       }
       const requiredKeys = Array.isArray(value.required) ? value.required : [];
       for (const [name, property] of Object.entries(value.properties || {})) {
@@ -233,7 +255,11 @@ Object.assign(APIFlow, (() => {
           const selectedType = requestMedia(types);
           contentType = selectedType ? concreteJson(selectedType) : "";
           bodyRequired = Boolean(body.required);
-          if (!selectedType && types.length) warnings.add("This operation has no supported JSON or form request media type.");
+          if (!selectedType && types.length) {
+            warnings.add("This operation has no supported JSON or form request media type; its body schema is inspection only.");
+            const media = body.content[types[0]];
+            request.push(...fieldsFor(root,media?.schema,warnings,"request",mediaExamples(root,media,warnings)).map(field=>({...field,location:"body",unsupported:true})));
+          }
           if (selectedType) {
             const media = body.content[selectedType];
             request.push(...fieldsFor(root,media?.schema,warnings,"request",mediaExamples(root,media,warnings)).map(field => ({...field,location:"body"})));
@@ -245,8 +271,8 @@ Object.assign(APIFlow, (() => {
             const selectedType = requestMedia(consumes);
             contentType = selectedType ? concreteJson(selectedType) : "";
             bodyRequired = Boolean(param.required);
-            if (!contentType) warnings.add("This operation has no supported JSON or form request media type.");
-            if (contentType) request.push(...fieldsFor(root,param.schema,warnings,"request",[param.example]).map(field => ({...field,location:"body"})));
+            if (!contentType) warnings.add("This operation has no supported JSON or form request media type; its body schema is inspection only.");
+            request.push(...fieldsFor(root,param.schema,warnings,"request",[param.example]).map(field=>({...field,location:"body",...(!contentType ? {unsupported:true} : {})})));
             continue;
           }
           if (v2 && param.in === "formData") {
@@ -266,7 +292,14 @@ Object.assign(APIFlow, (() => {
           if (param.style && !["form", "simple"].includes(param.style) || shape?.type === "object" || param.collectionFormat && !["csv", "multi"].includes(param.collectionFormat)) {
             warnings.add("Some parameter serialization styles need manual review.");
           }
-          request.push({location: param.in, path: [param.name], required: param.in === "path" || Boolean(param.required), type: shape?.type, enum: shape?.enum, nullable: shape?.nullable, ...(own(param,"example") ? {example:param.example} : own(shape,"example") ? {example:shape.example} : own(shape,"default") ? {example:shape.default} : {}), explode: param.explode ?? (v2 ? param.collectionFormat === "multi" : !param.style || param.style === "form")});
+          const items = shape?.type === "array" ? resolve(root,shape.items,warnings).value : undefined;
+          let example = own(param,"example") ? param.example : own(shape,"example") ? shape.example : own(shape,"default") ? shape.default : undefined;
+          if (items) {
+            if (example !== undefined && !Array.isArray(example)) example = [example];
+            if (example === undefined) example = [items.example ?? items.default ?? items.enum?.[0] ?? (["integer","number"].includes(items.type) ? 0 : items.type === "boolean" ? false : "")];
+          }
+          request.push({location:param.in,path:[param.name],required:param.in === "path" || Boolean(param.required),type:shape?.type,enum:shape?.enum,nullable:shape?.nullable,
+            ...(example !== undefined ? {example} : {}),explode:param.explode ?? (v2 ? param.collectionFormat === "multi" : !param.style || param.style === "form")});
         }
         for (const match of path.matchAll(/\{([^{}]+)\}/g)) {
           if (!request.some(field => field.location === "path" && field.path[0] === match[1])) request.push({location: "path", path: [match[1]], required: true});
@@ -277,7 +310,10 @@ Object.assign(APIFlow, (() => {
           const variants = v2 && response ? declaredMedia(operation.produces,root.produces).map(type => [type, response.schema, [response.examples?.[type]]]) :
             Object.entries(response?.content || {}).map(([type, part]) => [type, part?.schema, mediaExamples(root,part,warnings)]);
           for (const [type, schema, examples] of variants.length ? variants : [["", undefined]]) {
-            responses.push({status, type, headers:Object.keys(response?.headers || {}), fields: jsonCompatible(type) ? fieldsFor(root,schema,warnings,"response",examples) : []});
+            const fields = jsonCompatible(type) ? fieldsFor(root,schema,warnings,"response",examples) : [];
+            responses.push({status,type,headers:Object.keys(response?.headers || {}),fields,
+              noBody:status === "204" || status === "304" || method === "head" || !v2 && !type,
+              rawOnly:Boolean(type && !jsonCompatible(type))});
           }
         }
         if (request.some(field => field.format === "binary" || field.type === "file")) warnings.add("Binary file upload fields are visible for inspection, but file upload is not supported.");
@@ -289,6 +325,11 @@ Object.assign(APIFlow, (() => {
         catch { warnings.add("Some operations have no usable HTTP(S) server. Check the API definition and its document URL."); }
         endpoints.push({
           baseUrl, path, method: method.toUpperCase(), request, responses, contentType, bodyRequired,
+          unsupportedBody:request.some(field=>field.unsupported),
+          preferredResponseMedia:(() => {
+            const media = jsonMedia(responses.filter(response=>/^2(?:\d\d|XX)$/i.test(response.status)).map(response=>response.type));
+            return media ? concreteJson(media) : undefined;
+          })(),
           name: String(operation.summary || operation.operationId || path),
           search: [doc.name, method, path, operation.operationId, operation.summary, operation.description, operation.tags].join(" ").toLowerCase()
         });
