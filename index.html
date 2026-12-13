@@ -22,7 +22,7 @@
   <nav aria-label="Workspace actions">
     <button id="new">New Flow</button><button id="swagger">Import API URL</button><button id="import">Import Flow</button><button id="save">Save Flow</button><button id="configure" disabled>Configure Mapping</button>
   </nav>
-  <div class="run-actions"><button id="run" class="primary run-button">Run Flow</button><button id="cancel" hidden>Cancel</button><button id="import-results">Import Results</button><button id="download" disabled>Download Results</button></div>
+  <div class="run-actions"><label class="sr" for="transport-mode">HTTP transport</label><select id="transport-mode" title="HTTP transport"><option value="direct">Direct browser</option><option value="proxy">.NET proxy</option></select><button id="run" class="primary run-button">Run Flow</button><button id="cancel" hidden>Cancel</button><button id="import-results">Import Results</button><button id="download" disabled>Download Results</button></div>
 </header>
 <div id="notice" role="status" hidden></div>
 <main>

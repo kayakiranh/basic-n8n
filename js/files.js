@@ -51,6 +51,19 @@ Object.assign(APIFlow, (() => {
         ...(field.namespace !== undefined ? {namespace:field.namespace} : {})};
     });
   }
+  function normalizeResponseExample(fields) {
+    if (fields === undefined) return undefined;
+    // Persist the user-provided schema paths and scalar samples; never promote these to execution data.
+    const normalized = normalizeRequestExample(fields);
+    return normalized.map((field,index)=>{
+      const raw = fields[index];
+      const example = raw.example;
+      const hasScalar = own(raw,"example") && (example === null || ["boolean","number","string"].includes(typeof example)) &&
+        (typeof example !== "string" || example.length <= 10000);
+      const {location,...rest} = field;
+      return {...rest,...(hasScalar ? {example} : {})};
+    });
+  }
   function normalizeFlow(raw) {
     APIFlow.checkData(raw);
     assert(record(raw) && [1, 2].includes(raw.schemaVersion), "Unsupported flow schema version.");
@@ -86,6 +99,7 @@ Object.assign(APIFlow, (() => {
       }).map(normalizeMapping);
       APIFlow.validateMappings(mappings);
       const requestExample = normalizeRequestExample(node.requestExample);
+      const responseExample = normalizeResponseExample(node.responseExample);
       const serverOverride = node.serverOverride === undefined ? undefined : APIFlow.serverOverride(node.serverOverride);
       let soapRequestXml;
       if (node.soapRequestXml !== undefined) {
@@ -98,7 +112,8 @@ Object.assign(APIFlow, (() => {
       return {id: node.id, doc: node.doc, method: node.method, path: node.path, ...(node.operation !== undefined ? {operation:node.operation} : {}),
         x: node.x, y: node.y, mappings, allowInvalid: node.allowInvalid, ...(requestExample?.length ? {requestExample} : {}),
         ...(soapRequestXml !== undefined ? {soapRequestXml} : {}),
-        ...(serverOverride !== undefined ? {serverOverride} : {})};
+        ...(serverOverride !== undefined ? {serverOverride} : {}),
+        ...(responseExample?.length ? {responseExample} : {})};
     });
     for (const node of nodes) for (const mapping of node.mappings) {
       if (mapping.kind === "response") assert(nodeIds.has(mapping.source) && node.id !== mapping.source, "Invalid response mapping reference.");
@@ -128,9 +143,9 @@ Object.assign(APIFlow, (() => {
     const timer = setTimeout(() => controller.abort(), 15000);
     let finalUrl, media, text;
     try {
-      const response = await fetch(source, {
+      const response = await APIFlow.transportFetch(source, {
         signal: controller.signal, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
-      });
+      },maximum);
       assert(response.ok, "Document request returned HTTP " + response.status + ".");
       media = response.headers.get("content-type") || "";
       assert(!media.toLowerCase().includes("text/html"), "Enter a direct OpenAPI, Swagger or SOAP WSDL document URL.");
@@ -251,5 +266,5 @@ Object.assign(APIFlow, (() => {
       download(new Blob([fflate.zipSync(entries, {level: 1})], {type:"application/zip"}), name + ".zip");
     }
   }
-  return {newFlow, normalizeFlow, normalizeMapping, normalizeRequestExample, readFile, loadApi, saveFlow, saveReport, importReport};
+  return {newFlow, normalizeFlow, normalizeMapping, normalizeRequestExample, normalizeResponseExample, readFile, loadApi, saveFlow, saveReport, importReport};
 })());

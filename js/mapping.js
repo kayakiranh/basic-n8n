@@ -83,6 +83,18 @@ Object.assign(APIFlow, (() => {
     }
     return data;
   }
+  // These are design-time examples only. The executor never uses them as response values.
+  function responseTemplate(endpoint,variant) {
+    if (!variant || variant.noBody || variant.undocumented || variant.rawOnly || !variant.fields.length) return undefined;
+    return requestTemplate({request:variant.fields.map(field=>({...field,location:"body"}))}).body;
+  }
+  function responsePreview(endpoint,variant) {
+    const value = responseTemplate(endpoint,variant);
+    if (value === undefined) return undefined;
+    if (!endpoint.soap) return pretty(value);
+    if (!endpoint.soap.responseRoot) return undefined;
+    return APIFlow.encodeSoap({...endpoint,request:variant.fields,soap:{...endpoint.soap,requestRoot:endpoint.soap.responseRoot}},value,new Headers(),true);
+  }
   function manualRequestMappings(data, endpoint, requestExample = []) {
     const mappings = [];
     const add = (location,path,value) => mappings.push(APIFlow.normalizeMapping({location,path,kind:"manual",prefix:false,value}));
@@ -313,5 +325,5 @@ Object.assign(APIFlow, (() => {
     address.search = query.toString();
     return {url: address.href, headers: Object.fromEntries(headers), body, mapped, warnings: [...warnings, ...errors]};
   }
-  return {MISSING, pointer, parsePath, read, preceding, chain, executionOrder, canConnect, MAX_LINKS, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue, upsertMapping};
+  return {MISSING, pointer, parsePath, read, preceding, chain, executionOrder, canConnect, MAX_LINKS, validateMappings, targetField, request, typeValid, manualRequestData, requestTemplate, manualRequestMappings, fieldValue, upsertMapping, responseTemplate, responsePreview};
 })());

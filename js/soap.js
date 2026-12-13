@@ -151,7 +151,7 @@ Object.assign(APIFlow, (() => {
         try {
           let importedText = cached.get(address.href);
           if (importedText === undefined) {
-            const response = await fetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+            const response = await APIFlow.transportFetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"},maximum-bytes);
             if (!response.ok) continue;
             const body = await APIFlow.bodyText(response,maximum-bytes);
             if (body.truncated) continue;
@@ -238,18 +238,21 @@ Object.assign(APIFlow, (() => {
         operationKeys.add(operationKey);
         const request = bodyFields(globals.get(key(requestRoot)),globals,types,groups,warnings);
         const fields = bodyFields(globals.get(key(responseRoot)),globals,types,groups,warnings);
-        if (!request.length) {
-          warnings.add("Some SOAP request schemas are unavailable. Add a request XML example or enter fields manually.");
+        const requestSchemaUnavailable = !request.length;
+        const responseSchemaUnavailable = Boolean(responseRoot && !fields.length);
+        if (requestSchemaUnavailable) {
+          warnings.add("Some SOAP request schemas are unavailable. Update the WSDL to resolve its XSD includes, or add a request XML example.");
           request.push({path:[],location:"body",type:"object",namespace:requestRoot.ns,inferred:true});
         }
-        if (!fields.length && responseRoot) {
-          warnings.add("Some SOAP response schemas are unavailable. Add a response XML example.");
+        if (responseSchemaUnavailable) {
+          warnings.add("Some SOAP response schemas are unavailable. Update the WSDL to resolve its XSD includes, or add a response XML example.");
           fields.push({path:[],location:"body",type:"object",namespace:responseRoot.ns,inferred:true});
         }
         endpoints.push({method:"POST",path:address.pathname,baseUrl:address.href,name,operation:operationKey,
-          request,responses:[{status:"SOAP",type:"XML",fields}],bodyRequired:request.some(field => field.required && field.path.length === 1),
+          request,requestSchemaUnavailable,responses:[{status:"SOAP",type:"XML",fields,noBody:!responseRoot,
+            undocumented:responseSchemaUnavailable}],bodyRequired:request.some(field => field.required && field.path.length === 1),
           search:[doc.name,"SOAP",name,address.pathname,nameOf(port)].join(" ").toLowerCase(),
-          soap:{...transport,action,requestRoot,expectsResponse:Boolean(child(operation,WSDL,"output"))}});
+          soap:{...transport,action,requestRoot,responseRoot,expectsResponse:Boolean(child(operation,WSDL,"output"))}});
       }
     }
     if (!endpoints.length) throw Error("No supported document/literal SOAP operations in this WSDL.");
@@ -322,9 +325,9 @@ Object.assign(APIFlow, (() => {
     if (!payload || body?.children.length > 1 || envelope && payload.namespaceURI === envelope.envelope && payload.localName === "Fault") {
       throw Error("Use one SOAP body payload or a SOAP envelope containing one payload.");
     }
-    const expected = endpoint?.soap?.requestRoot;
-    if (request && expected && (payload.localName !== expected.local || (payload.namespaceURI || "") !== expected.ns)) {
-      throw Error("The request sample must use the WSDL body element " + expected.local + ".");
+    const expected = request ? endpoint?.soap?.requestRoot : endpoint?.soap?.responseRoot;
+    if (expected && (payload.localName !== expected.local || (payload.namespaceURI || "") !== expected.ns)) {
+      throw Error("The sample must use the WSDL body element " + expected.local + ".");
     }
     const fields = new Map();
     let visited = 0;
@@ -335,7 +338,15 @@ Object.assign(APIFlow, (() => {
       const documented = (request ? endpoint?.request : endpoint?.responses?.[0]?.fields)?.find(field => split(field.path) === split(path));
       const type = documented?.type === "integer" ? "number" : typeof documented?.type === "string" ? documented.type : node.children.length ? "object" : nil ? "null" : "string";
       const key = JSON.stringify(path);
-      if (!fields.has(key)) fields.set(key,{path,type,namespace,inferred:true});
+      if (!fields.has(key)) {
+        let example;
+        if (!node.children.length) {
+          const text = node.textContent;
+          example = nil ? null : type === "number" && text.trim() && Number.isFinite(Number(text)) ? Number(text) :
+            type === "boolean" && /^(true|false|1|0)$/.test(text.trim()) ? ["true","1"].includes(text.trim()) : text;
+        }
+        fields.set(key,{path,type,namespace,inferred:true,...(example !== undefined ? {example} : {})});
+      }
       const groups = new Map();
       for (const child of node.children) {
         const name = checkKey(child.localName);
@@ -364,6 +375,8 @@ Object.assign(APIFlow, (() => {
         child(child(payload,ns,"Reason"),ns,"Text")?.textContent;
       return {fault:"SOAP Fault" + (message ? ": " + message.slice(0,1000) : ".")};
     }
+    const expected = endpoint.soap.responseRoot;
+    if (expected && (payload.localName !== expected.local || (payload.namespaceURI || "") !== expected.ns)) throw Error("SOAP response element does not match the WSDL operation: "+expected.local+".");
     const fields = new Map(endpoint.responses[0].fields.map(field => [split(field.path),field]));
     function value(node, path, depth) {
       if (depth > 45) throw Error("SOAP response nesting exceeds the limit.");

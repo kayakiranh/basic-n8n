@@ -35,7 +35,7 @@
     return {control, label:el("label", {class:"check"}, [control, name])};
   };
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
-  let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
+  let session = null, report = null, canvasReport = null, mappingReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
   // UI-only expansion state; no changes to saved flow JSON.
   const libraryOpen = new Map(), searchOpen = new Map();
@@ -93,7 +93,7 @@
     samples = new Map();
     libraryOpen.clear();
     searchOpen.clear();
-    report = canvasReport = null;
+    report = canvasReport = mappingReport = null;
     currentStep = "";
     $("flow-name").value = flow.name;
     $("flow-desc").value = flow.description;
@@ -109,7 +109,7 @@
     else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
   }
   function refreshControls() {
-    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc", "transport-mode"]) $(id).disabled = Boolean(session);
     $("run").disabled = Boolean(session) || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
@@ -220,6 +220,9 @@
     changed();
     render();
     if (!position) $("nodes").querySelector('[data-node="' + node.id + '"]').scrollIntoView({block:"nearest", inline:"nearest"});
+  }
+  function invalidateCaptured(ids) {
+    if (mappingReport) mappingReport = {...mappingReport,steps:mappingReport.steps.filter(step=>!ids.has(step.id))};
   }
   function canvasStatuses() {
     return new Map((canvasReport?.steps || []).map(step => [step.id,step.status]));
@@ -332,6 +335,7 @@
       if (removeNode) {
         flow.nodes = flow.nodes.filter(item => item !== node);
         samples.delete(node.id);
+        invalidateCaptured(new Set([node.id]));
         if (selected === node.id) selected = "";
       }
       from = "";
@@ -428,6 +432,7 @@
         if (other === node || other.doc !== node.doc || other.serverOverride) continue;
         if (A.findEndpoint(apiIndex,other)?.baseUrl === original.baseUrl) candidates.push(other);
       }
+      invalidateCaptured(new Set(candidates.map(candidate=>candidate.id)));
       for (const candidate of candidates) {
         if (override) candidate.serverOverride = override;
         else delete candidate.serverOverride;
@@ -442,7 +447,7 @@
       note(current.soap ? "Enter the complete SOAP service URL, not the WSDL URL." : "Enter the REST base URL including its base path, not the individual endpoint."),
       field("Server address",address),
       https,status,same.label,
-      note("Only use addresses you trust. Requests go directly from this browser; this does not bypass CORS or TLS restrictions.",true)
+      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured allowlist. TLS certificate checks remain enabled.",true)
     ]),[
       {text:"Reset to Document",action:()=>apply(undefined)},
       {text:"Save Server Address",primary:true,action:()=>apply(A.serverOverride(address.value))}
@@ -479,11 +484,12 @@
       el("h3", {text:item.name}), note(docById(node.doc).name),
       el("div",{class:"stack"},[
         note("Server: "+(item.baseUrl || "(not available)")),
-        A.mixedContentRisk(item.baseUrl) ? note("HTTP from an HTTPS page may be blocked as Mixed Content.",true) : null,
+        A.getTransportMode() === "direct" && A.mixedContentRisk(item.baseUrl) ? note("HTTP from an HTTPS page may be blocked as Mixed Content.",true) : null,
         btn("Server Address",()=>editServerAddress(node),{disabled:Boolean(session)})
       ]),
       !A.preceding(flow,node.id).length ? btn("Enter Request Data", () => openRequestData(node), {class:"primary", disabled:Boolean(session)}) : null,
       btn("Edit Field Mappings", () => openMapping(node), {class:A.preceding(flow,node.id).length ? "primary" : "", disabled:Boolean(session)}),
+      btn("Request / Response Contract",()=>openContract(node),{disabled:Boolean(session)}),
       note((node.soapRequestXml ? "Saved SOAP XML request · " : "")+node.mappings.filter(mapping => mapping.kind !== "omit").length + " mapped field(s)"),
       negative.label, note("For negative tests, allow missing fields or invalid values. A usable URL is still required."),
       el("hr", {class:"divider"}),
@@ -551,18 +557,19 @@
     if (item.soap) return openSoapRequestData(node,item);
     const data = A.manualRequestData(node,item);
     const template = A.requestTemplate(item,node.requestExample || []);
+    const initialData = node.mappings.length ? data : template;
     const controls = new Map();
     const bodyAllowed = !["GET","HEAD"].includes(item.method);
     for (const location of ["path","query","header","body"]) {
       if (location === "body" && !bodyAllowed) continue;
-      const initial = A.own(data,location) ? A.pretty(data[location]) : "";
+      const initial = A.own(initialData,location) ? A.pretty(initialData[location]) : "";
       const placeholder = A.own(template,location) ? A.pretty(template[location]) : location === "body" ? '{"field":"value"}' : "{}";
       controls.set(location,textarea(initial,{placeholder,rows:location === "body" ? 9 : 3,maxlength:A.limits.request,spellcheck:"false"}));
     }
     const names = {path:"Path parameters (JSON object)",query:"Query parameters (JSON object)",header:"Request headers (JSON object)",body:item.soap ? "SOAP body fields (JSON object)" : "Request body (JSON)"};
     const content = el("div",{class:"stack"},[
       note("Enter actual request values for the first node. These values are saved in the flow JSON and sent when the flow runs. Leave an optional field out; a blank body means no body."),
-      note("Use JSON strings in quotes, numbers and booleans without quotes."),
+      note("The initial schema values are editable placeholders, not verified service data. Use JSON strings in quotes, numbers and booleans without quotes."),
       btn("Fill empty editors with schema template",() => {
         for (const [location,control] of controls) {
           if ((!control.value.trim() || location !== "body" && control.value.trim() === "{}") && A.own(template,location)) control.value = A.pretty(template[location]);
@@ -631,6 +638,38 @@
       notify("SOAP XML request saved.");
     }}]);
   }
+  function openContract(node) {
+    const item = endpoint(node);
+    if (!item) return;
+    const template = A.requestTemplate(item,node.requestExample || []);
+    const saved = A.manualRequestData(node,item);
+    const req = item.soap ? node.soapRequestXml || A.encodeSoap(item,A.own(saved,"body") ? saved.body : template.body,new Headers(),true) : A.pretty(node.mappings.length ? saved : template);
+    const sections = item.responses.map(variant=>{
+      let preview;
+      try { preview = A.responsePreview(item,variant); } catch { /* Show the schema fields even if an example cannot be generated. */ }
+      return el("details",{open:Boolean(preview !== undefined && (item.soap || /^2/i.test(variant.status)))},[
+        el("summary",{text:variant.status+" · "+(variant.type || "unspecified")+" · "+variant.fields.length+" fields"}),
+        variant.noBody ? note("This response has no body by protocol.") :
+          variant.undocumented ? note("The contract does not define a response schema. Capture a real response or add a response example in Mapping.",true) :
+          variant.rawOnly ? note("This media type is mapped as raw text only.") :
+          note("Generated contract example — not a live service response."),
+        preview !== undefined ? el("pre",{text:preview}) : null,
+        variant.fields.length ? el("pre",{text:variant.fields.map(f=>(A.pointer(f.path)||"(root)")+" · "+(f.type || "unspecified")).join("\n")}) : null,
+        variant.headers?.length ? note("Headers: "+variant.headers.join(", ")) : null
+      ]);
+    });
+    const actual = mappingReport?.steps.find(step=>step.id === node.id)?.response;
+    modal("Request / Response Contract · "+operationLabel(item),el("div",{class:"stack"},[
+      el("h3",{text:"Request"}),
+      item.requestSchemaUnavailable ? note("WSDL request schema unavailable. Update the WSDL to resolve external XSDs.",true) : null,
+      note("Current manual data or generated schema template. Response mappings are resolved only at run time."),
+      el("pre",{text:req ?? "(no request body)"}),
+      el("h3",{text:"Response contracts"}),
+      ...(sections.length ? sections : [note("No response definitions in the API contract.")]),
+      node.responseExample?.length ? el("details",{open:true},[el("summary",{text:"Saved response example fields (design only)"}),el("pre",{text:node.responseExample.map(f=>(A.pointer(f.path)||"(root)")+" · "+(f.type || "unspecified")+(A.own(f,"example") ? " = "+A.pretty(f.example) : "")).join("\n")})]) : null,
+      actual ? el("details",{open:true},[el("summary",{text:"Actual captured response · HTTP "+actual.httpStatus}),el("pre",{text:typeof actual.body === "string" ? actual.body : A.pretty(actual.body)})]) : note("No actual response captured for this node yet.")
+    ]),[{text:"Configure Mapping",primary:true,action:()=>openMapping(node)}]);
+  }
   function openMapping(node) {
     const item = endpoint(node);
     const earlier = A.preceding(flow, node.id);
@@ -641,9 +680,10 @@
     let requestExample = structuredClone(node.requestExample || []);
     const left = el("div", {class:"tree", "aria-label":"Response field tree"});
     const right = el("div", {class:"tree", "aria-label":"Request field tree"});
-    const source = select(earlier.length
-      ? earlier.map(entry => [entry.id, stepNumbers.get(entry.id) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)])
-      : [[node.id, "Current node · response preview"]], earlier.at(-1)?.id || node.id);
+    const source = select([...earlier.map(entry => [entry.id, stepNumbers.get(entry.id) + ". " + entry.method + " " + operationLabel(endpoint(entry),entry.path)]),
+      [node.id, "Current node · response preview"]], earlier.at(-1)?.id || node.id);
+    const canMapSource = () => earlier.some(entry=>entry.id === source.value);
+    const responseSample = id => samples.get(id) || nodeById(id)?.responseExample;
     const variants = select([]);
     const responsePart = select([["body","Body"],["header","Headers"]]);
     const search = input("", {type:"search", placeholder:"Search mapping fields…", "aria-label":"Search mapping fields"});
@@ -660,6 +700,8 @@
     const headerField = field("Response header name", sourceHeader);
     const valueField = field("Manual value (JSON)", value);
     const preview = el("pre");
+    const responsePreview = el("pre");
+    const responseNotice = note("");
     const list = el("div", {class:"mapping-list"});
     const sampleInput = input("", {type:"file", accept:".json,.xml,.soap", hidden:true});
     const sampleText = textarea("", {maxlength:A.limits.import, rows:6});
@@ -695,7 +737,7 @@
     }
     let pickedSource = false;
     function selectSource(path, header) {
-      if (!earlier.length) return;
+      if (!canMapSource()) return;
       pickedSource = true;
       responsePart.value = header ? "header" : "body";
       if (header) sourceHeader.value = header;
@@ -704,7 +746,7 @@
       toggleFields();
     }
     function editTarget(field, respectResponse = true) {
-      const keepResponse = respectResponse && pickedSource && kind.value === "response" && Boolean(source.value);
+      const keepResponse = respectResponse && pickedSource && kind.value === "response" && canMapSource();
       location.value = field.location;
       target.value = A.pointer(field.path);
       const mapped = mappings.find(mapping => entryKey(mapping) === targetKey());
@@ -737,13 +779,16 @@
       updateTrees();
     }
     function capturedFields(sourceNode) {
-      const step = report?.steps.find(step => step.id === sourceNode);
+      const step = mappingReport?.steps.find(step => step.id === sourceNode);
       if (!step?.response || step.response.truncated || step.response.body === undefined) return [];
       const found = nodeById(sourceNode);
       const operation = found && endpoint(found);
       const body = step.response.body;
       if (operation?.soap) {
-        try { return A.soapExampleFields(operation,body,false); } catch { return []; }
+        try {
+          const decoded = A.decodeSoap(operation,body);
+          return decoded.fault ? [] : A.exampleFields(decoded.data,true);
+        } catch { return []; }
       }
       // Empty text from a bodyless response is not a selectable captured value.
       if (body === "" && !A.isJson(step.response.headers?.["content-type"] || "")) return [];
@@ -757,7 +802,7 @@
       const choices = candidate ? candidate.responses.map((entry, index) => [String(index), entry.status + (entry.type ? " · " + entry.type : "") + " · " + entry.fields.length + " fields"]) : [];
       captured = capturedFields(source.value);
       if (captured.length) choices.push(["captured","Captured response"]);
-      if (samples.has(source.value)) choices.push(["sample","Added response example"]);
+      if (responseSample(source.value)?.length) choices.push(["sample","Saved response example (design only)"]);
       variants.replaceChildren(...choices.map(([value, text]) => el("option", {value,text})));
       variants.disabled = !choices.length;
       source.disabled = !earlier.length;
@@ -766,8 +811,8 @@
       const successWithoutSchema = candidate?.responses.findIndex(response=>/^2(?:\d\d|XX)$/i.test(response.status)) ?? -1;
       const usable = candidate?.responses.findIndex(response => response.fields.length > 0) ?? -1;
       if (captured.length) variants.value = "captured";
+      else if (responseSample(source.value)?.length) variants.value = "sample";
       else if (successful >= 0) variants.value = String(successful);
-      else if (samples.has(source.value)) variants.value = "sample";
       else if (successWithoutSchema >= 0) variants.value = String(successWithoutSchema);
       else if (usable >= 0) variants.value = String(usable);
     }
@@ -791,7 +836,10 @@
         if (!fields.length) throw Error("The example did not contain any fields.");
         if (sampleSide === "request") requestExample = A.normalizeRequestExample(fields);
         else {
-          samples.set(sampleNode,fields);
+          const clean = A.normalizeResponseExample(fields);
+          selectedNode.responseExample = clean;
+          samples.set(sampleNode,clean);
+          changed();
           source.value = sampleNode;
           responsePart.value = "body";
           fillVariants();
@@ -809,12 +857,28 @@
       const match = field => (field.location || "response").includes(q) || A.pointer(field.path).toLowerCase().includes(q);
       const sourceNode = nodeById(source.value);
       const sourceEndpoint = sourceNode && endpoint(sourceNode);
-      const sample = samples.get(source.value);
+      const sample = responseSample(source.value);
       const variant = sourceEndpoint?.responses[Number(variants.value)];
       const sources = variants.value === "sample" ? sample : variants.value === "captured" ? captured : variant?.fields;
+      const actual = mappingReport?.steps.find(step=>step.id === source.value)?.response;
+      responsePreview.textContent = "";
+      responseNotice.textContent = "";
+      if (responsePart.value === "header") {
+        responseNotice.textContent = "HTTP response headers";
+        if (actual) responsePreview.textContent = A.pretty(actual.headers || {});
+      } else if (variants.value === "captured" && actual) {
+        responseNotice.textContent = "Actual captured response · HTTP "+actual.httpStatus;
+        responsePreview.textContent = typeof actual.body === "string" ? actual.body : A.pretty(actual.body);
+      } else if (variants.value === "sample") {
+        responseNotice.textContent = "User-supplied example — design only, never a simulated service result.";
+        responsePreview.textContent = (sample || []).filter(f=>A.own(f,"example")).map(f=>(A.pointer(f.path)||"(root)")+" = "+A.pretty(f.example)).join("\n");
+      } else {
+        responseNotice.textContent = variant?.noBody ? "No response body." : variant?.undocumented ? "Response body not documented." : "Generated contract example — not an actual service response.";
+        try { responsePreview.textContent = A.responsePreview(sourceEndpoint,variant) ?? ""; } catch { /* Keep the field tree available. */ }
+      }
       function draggableSource(label, path, header) {
-        if (!earlier.length) return btn(label, () => {
-          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Connect a later node to use this value as a mapping source.";
+        if (!canMapSource()) return btn(label, () => {
+          message.textContent = "Response preview: "+(header || path || "(entire response)")+". Select an earlier connected node to map, or connect a later node to this one.";
         }, {title:"Inspect response field (preview only)"});
         const button = btn(label, () => { selectSource(path,header); updateTrees(); }, {draggable:"true",class:pickedSource && (header ? responsePart.value === "header" && sourceHeader.value === header : responsePart.value === "body" && sourcePath.value === path) ? "chosen" : ""});
         button.addEventListener("dragstart", event => {
@@ -825,10 +889,10 @@
       }
       if (responsePart.value === "header" && sourceEndpoint) {
         const documented = sourceEndpoint?.responses.flatMap(variant => variant.headers || []) || [];
-        const observed = report?.steps.find(step => step.id === source.value)?.response?.headers || {};
+        const observed = actual?.headers || {};
         const names = [...new Set([...documented,...Object.keys(observed)].map(name => name.toLowerCase()))].sort();
         left.replaceChildren(...names.filter(name => name.includes(q)).map(name => draggableSource(name,undefined,name)),
-          note(earlier.length ? "Select a header or enter its name manually. The API must expose the header to the browser." : "Response headers are preview-only until another node is connected."));
+          note(canMapSource() ? "Select a header or enter its name manually. Direct mode requires CORS-exposed headers." : "Current response headers are preview-only; choose an earlier node to map."));
       } else {
         const dynamicSource = field => {
           const path = A.pointer(field.path);
@@ -841,13 +905,15 @@
               selectSource(A.pointer([...field.path,A.checkKey(key.value)]));
               updateTrees();
             } catch(error) { message.textContent=error.message; }
-          },{disabled:!earlier.length})])]);
+          },{disabled:!canMapSource()})])]);
         };
-        if (sources?.length) left.replaceChildren(schemaTree(sources.filter(match),dynamicSource));
-        else if (variant?.noBody) left.replaceChildren(note("This response has no declared body. Select Headers or another response; add an example only if your actual service returns a body."));
-        else left.replaceChildren(note(variant?.rawOnly ? "This media type is available as raw text only. Select the JSON response variant for structured fields." : "No response fields declared. Add a JSON example or capture a real response."),
-          draggableSource("(entire response · undocumented)",""));
-        if (!earlier.length) left.append(note("Preview only. Connect this node to a later node to map its response."));
+        if (sources?.length && !variant?.undocumented) left.replaceChildren(schemaTree(sources.filter(match),dynamicSource));
+        else if (variant?.noBody) left.replaceChildren(note("No body is allowed for this response by HTTP or SOAP protocol. Select Headers or another response."));
+        else left.replaceChildren(note(variant?.rawOnly ? "This media type is available as raw text only. Select the JSON response variant for structured fields." :
+          sourceEndpoint?.soap ? "Response schema unavailable. Update the WSDL to resolve its XSD or add a real XML response example." :
+          "No response schema is declared for this operation/status. Add a JSON example or capture a real response; mapping requires an actual returned value."),
+          draggableSource("(entire response · if returned)",""));
+        if (!canMapSource()) left.append(note("Current response is preview-only. Select an earlier connected node to map its response."));
       }
       const groups = new Map();
       for (const field of A.mergeFields(item.request,requestExample)) {
@@ -954,10 +1020,12 @@
     fillVariants();
     updateSummary();
     const content = el("div", {class:"stack"}, [
-      note(earlier.length ? "Choose any earlier connected node (not just the immediately previous one), then select or drag its response field onto a request target." : "Configure manual request values and inspect this operation's documented response. Connect nodes to enable response mapping."),
+      note(earlier.length ? "Choose any earlier connected node, then select or drag its response field onto a request target. Choose Current node to inspect its own response contract." : "Configure manual request values and inspect this operation's documented response. Connect nodes to enable response mapping."),
+      item.requestSchemaUnavailable ? note("WSDL request schema unavailable. Update the WSDL to resolve external XSDs or add a request XML example.",true) : null,
       el("div", {class:"row"}, [search, filter]),
       el("div", {class:"two"}, [
-        el("section", {class:"stack"}, [el("h3", {text:earlier.length ? "Earlier responses" : "Current response schema (preview)"}), sourceOptions, left]),
+        el("section", {class:"stack"}, [el("h3", {text:"Response fields"}), sourceOptions, left,
+          el("details",{open:true},[el("summary",{text:"Response body preview"}),responseNotice,responsePreview])]),
         el("section", {class:"stack"}, [el("h3", {text:"Request fields"}), loadRequest, right])
       ]),
       samplePanel,
@@ -1081,6 +1149,7 @@
   }
   function render() { refreshControls(); renderLibrary(); renderCanvas(); renderDetails(); renderResults(); }
   function openRun() {
+    const transportMode = A.getTransportMode();
     const {flow:snapshot, index} = A.normalizeFlow(flow);
     const steps = A.chain(snapshot);
     const getEndpoint = node => A.findEndpoint(index,node);
@@ -1101,9 +1170,10 @@
     modal("Review Run", el("div", {class:"fields"}, [
       note("This flow will send " + steps.length + " request(s) in dependency order. A joined node runs once after all its incoming steps finish."),
       el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
+      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy (allowlisted targets)" : "Direct browser fetch")),
       note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
-      [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
+      transportMode === "direct" && [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
       stop.label, field("Step timeout (milliseconds)", timeout)
     ]), [{text:"Run Flow", primary:true, action:() => {
       if (session) return;
@@ -1115,15 +1185,15 @@
         changed();
       }
       dialog.close();
-      const run = {cancelled:false,controller:null};
+      const run = {cancelled:false,controller:null,transportMode};
       session = run;
-      report = canvasReport = null;
+      report = canvasReport = mappingReport = null;
       currentStep = "";
       viewerOptions = {search:"",raw:false,expanded:true};
       notify("");
       render();
       void A.execute(snapshot, steps, getEndpoint, run, result => {
-        report = canvasReport = result;
+        report = canvasReport = mappingReport = result;
         renderResults();
       }).catch(() => notify("Execution could not finish. Available step results were retained.", true)).finally(() => {
         session = null;
@@ -1131,6 +1201,11 @@
       });
     }}]);
   }
+  $("transport-mode").onchange = () => {
+    A.setTransportMode($("transport-mode").value);
+    renderDetails();
+    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Only configured target origins are allowed." : "Direct mode: browser CORS and TLS restrictions apply.");
+  };
   $("new").onclick = () => replaceWorkspace(() => reset());
   $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
   $("import").onclick = () => $("flow-file").click();
@@ -1161,7 +1236,7 @@
       }})));
   };
   $("clear").onclick = () => {
-    report = canvasReport = null;
+    report = canvasReport = mappingReport = null;
     currentStep = "";
     renderResults();
     refreshControls();
@@ -1203,6 +1278,7 @@
       flow.links = flow.links.filter(link => !nodes.has(link.from) && !nodes.has(link.to));
       canvasReport = null;
       for (const node of nodes) samples.delete(node);
+      invalidateCaptured(nodes);
       if (nodes.has(selected)) selected = "";
       if (nodes.has(from)) from = "";
       const removed = pruneMappings();
@@ -1230,6 +1306,7 @@
         const affected = flow.nodes.filter(node => node.doc === doc.id).map(node => [node,endpoint(node)]);
         flow.documents[index] = updated;
         apiIndex.set(doc.id,api);
+        invalidateCaptured(new Set(affected.map(([node])=>node.id)));
         let missing = 0, changedMappings = 0;
         for (const [node,previous] of affected) {
           const current = endpoint(node);
