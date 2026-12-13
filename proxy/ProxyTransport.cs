@@ -129,7 +129,7 @@ public sealed class ProxyTransport : IDisposable
         try { bytes = input.BodyBase64 is null ? null : Convert.FromBase64String(input.BodyBase64); }
         catch (FormatException) { return Error(400,"Invalid request body encoding."); }
         if (bytes?.Length > RequestLimit) return Error(413,"Request body exceeds 512 KiB.");
-        if (bytes is not null && input.Method is "GET" or "HEAD")
+        if (bytes is not null && (input.Method is "GET" or "HEAD"))
             return Error(400,"GET and HEAD cannot carry a body.");
         var headers = input.Headers ?? new Dictionary<string,string>();
         if (headers.Count > 64 || headers.Any(header => header.Value is null || !ValidHeader(header.Key,header.Value)) ||
@@ -173,8 +173,18 @@ public sealed class ProxyTransport : IDisposable
         }
         catch (OperationCanceledException) when (!aborted.IsCancellationRequested)
         { return Error(504,"Upstream request timed out; the server may have processed it."); }
-        catch (HttpRequestException)
-        { return Error(502,"Upstream connection failed (DNS, restricted address, TLS or network). Check the target and allowlist. The server may have processed the request."); }
+        catch (HttpRequestException ex)
+        {
+            var reason = ex.HttpRequestError switch
+            {
+                HttpRequestError.NameResolutionError => "DNS resolution failed.",
+                HttpRequestError.SecureConnectionError => "TLS negotiation or certificate validation failed.",
+                HttpRequestError.ConnectionError => "Connection failed or DNS destination was restricted.",
+                HttpRequestError.InvalidResponse => "The upstream returned an invalid HTTP response.",
+                _ => "Upstream HTTP transport failed."
+            };
+            return Error(502,reason+" Check the target and allowlist. The server may have processed the request.");
+        }
         catch (IOException)
         { return Error(502,"Upstream response could not be read."); }
         finally { _slots.Release(); }

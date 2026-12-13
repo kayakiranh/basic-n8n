@@ -1,18 +1,21 @@
-using System.Net;
-using System.Net.Sockets;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.FileProviders;
 
 const int Port = 5080;
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.ListenLocalhost(Port);
     options.Limits.MaxRequestBodySize = 1024 * 1024;
     options.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
 });
-builder.Services.AddSingleton(new ProxyTransport(builder.Configuration));
+builder.Services.AddSingleton<ProxyTransport>();
 var app = builder.Build();
+// Fail on invalid allowlist configuration before accepting requests.
+_ = app.Services.GetRequiredService<ProxyTransport>();
 
 // The listener and Host/Origin checks protect this local-only tool from DNS rebinding and cross-site POSTs.
 app.Use(async (context, next) =>
@@ -29,7 +32,7 @@ app.Use(async (context, next) =>
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     if (context.Request.Path.StartsWithSegments("/api/proxy") && HttpMethods.IsPost(context.Request.Method))
     {
-        var origin = context.Request.Headers.Origin.ToString();
+        var origin = context.Request.Headers["Origin"].ToString();
         var expected = $"{context.Request.Scheme}://{context.Request.Host}";
         var fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
         if (!string.Equals(origin, expected, StringComparison.OrdinalIgnoreCase) ||
@@ -39,7 +42,7 @@ app.Use(async (context, next) =>
             context.Response.StatusCode = 403;
             return;
         }
-        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Cache-Control"] = "no-store";
     }
     await next();
 });

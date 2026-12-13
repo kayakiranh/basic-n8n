@@ -442,7 +442,7 @@
       note(current.soap ? "Enter the complete SOAP service URL, not the WSDL URL." : "Enter the REST base URL including its base path, not the individual endpoint."),
       field("Server address",address),
       https,status,same.label,
-      note("Only use addresses you trust. Requests go directly from this browser; this does not bypass CORS or TLS restrictions.",true)
+      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured allowlist. TLS certificate checks remain enabled.",true)
     ]),[
       {text:"Reset to Document",action:()=>apply(undefined)},
       {text:"Save Server Address",primary:true,action:()=>apply(A.serverOverride(address.value))}
