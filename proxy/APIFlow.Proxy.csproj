@@ -3,12 +3,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- No Razor libraries or SDK static-web-assets manifest are needed. -->
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <Content Include="../index.html" Link="wwwroot/index.html" TargetPath="wwwroot/index.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../css/**/*" Link="wwwroot/css/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="wwwroot/css/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../js/**/*" Link="wwwroot/js/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="wwwroot/js/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../vendor/**/*" Link="wwwroot/vendor/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="wwwroot/vendor/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../examples/**/*" Link="wwwroot/examples/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="wwwroot/examples/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../index.html" Link="frontend/index.html" TargetPath="frontend/index.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../css/**/*" Link="frontend/css/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="frontend/css/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../js/**/*" Link="frontend/js/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="frontend/js/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../vendor/**/*" Link="frontend/vendor/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="frontend/vendor/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../examples/**/*" Link="frontend/examples/%(RecursiveDir)%(Filename)%(Extension)" TargetPath="frontend/examples/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -81,3 +81,16 @@ The proxy forwards request bytes (JSON, SOAP 1.1/1.2, URL-encoded form and scala
 Select any node → **Request / Response Contract** to inspect the request template and every documented response, even before connecting or running nodes. Mapping includes the current node's response as preview-only and all earlier connected nodes as sources. The response preview distinguishes generated contract examples, saved user examples and actual captured responses. User response example fields (including bounded scalar sample values) persist in flow JSON but are never substituted for live values during execution. Missing REST response schemas are not guessed; bodyless HTTP statuses are distinct from undocumented responses. If a WSDL depends on an unavailable XSD, update the WSDL or supply real XML examples. REST non-JSON media remains raw-only and binary uploads remain unsupported.
 
 The browser regression page is `examples/contract-regression.html` (local .NET host: http://localhost:5080/examples/contract-regression.html). It imports the four public contracts, expands DNE's external XSD through the selected transport, verifies 52 operation schemas, generates request and documented response examples, and parses generated SOAP responses. It performs no live service operations. The expected coverage is 48 operations with request fields (4 require none) and 29 with documented structured response schemas; 23 REST operations have no documented structured response. Captured mapping data remains available after reconnecting nodes and is separate from imported result files; clearing results, changing the API/server, or starting a new run invalidates the relevant capture.
+
+### Fix startup errors after updating the .NET proxy
+
+The proxy copies only frontend assets (index.html, js, css, vendor and examples) to the dedicated `frontend/` folder in the build/publish output. ASP.NET Core uses that folder as its explicit web root; the SDK static-web-assets pipeline is disabled. No source `proxy/wwwroot` folder or manual asset duplication is needed. The repository root itself is never served as static content.
+
+If upgrading from the earlier proxy version, stop the application and remove stale build artifacts before running again. From the repository root in PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force proxy/bin, proxy/obj -ErrorAction SilentlyContinue
+dotnet run --project proxy/APIFlow.Proxy.csproj
+```
+
+In Visual Studio, close the running app, clean/rebuild the project, and if an old static-web-assets manifest remains, delete `proxy/bin` and `proxy/obj` and rebuild. Launch http://localhost:5080. Startup explicitly checks for the copied frontend files and reports their expected directory if missing.
