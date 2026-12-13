@@ -38,7 +38,7 @@
   let session = null, report = null, canvasReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
   const endpoint = node => A.findEndpoint(apiIndex,node);
-  const operationLabel = (item, fallback = "") => item?.soap ? item.name : item?.path ?? fallback;
+  const operationLabel = (item, fallback = "") => item?.soap ? item.name + " · SOAP " + item.soap.version : item?.path ?? fallback;
   const nodeById = id => flow.nodes.find(node => node.id === id);
   const docById = id => flow.documents.find(doc => doc.id === id);
   const dialog = $("dialog");
