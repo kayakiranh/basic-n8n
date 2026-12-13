@@ -1,10 +1,19 @@
-using Microsoft.Extensions.FileProviders;
-
 const int Port = 5080;
+// The frontend is ordinary MSBuild content, not an SDK static-web-assets manifest.
+// Use the same dedicated asset directory for CLI, Visual Studio and published runs.
+var staticRoot = Path.Combine(AppContext.BaseDirectory, "frontend");
+if (!File.Exists(Path.Combine(staticRoot, "index.html")) ||
+    !File.Exists(Path.Combine(staticRoot, "js", "app.js")) ||
+    !File.Exists(Path.Combine(staticRoot, "css", "app.css")))
+{
+    throw new InvalidOperationException(
+        $"APIFlow frontend files are missing from '{staticRoot}'. Clean and rebuild APIFlow.Proxy.csproj.");
+}
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
-    ContentRootPath = AppContext.BaseDirectory
+    ContentRootPath = AppContext.BaseDirectory,
+    WebRootPath = staticRoot
 });
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -46,10 +55,8 @@ app.Use(async (context, next) =>
     }
     await next();
 });
-var staticRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-var provider = new PhysicalFileProvider(staticRoot);
-app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = provider });
-app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.MapGet("/api/proxy/status", () => Results.Json(new { available = true }));
 app.MapPost("/api/proxy", (ProxyRequest request, ProxyTransport proxy, HttpContext context) =>
     proxy.ForwardAsync(request, context.RequestAborted));
