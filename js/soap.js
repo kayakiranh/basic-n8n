@@ -151,7 +151,7 @@ Object.assign(APIFlow, (() => {
         try {
           let importedText = cached.get(address.href);
           if (importedText === undefined) {
-            const response = await fetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+            const response = await APIFlow.transportFetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"},maximum-bytes);
             if (!response.ok) continue;
             const body = await APIFlow.bodyText(response,maximum-bytes);
             if (body.truncated) continue;

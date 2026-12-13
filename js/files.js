@@ -128,9 +128,9 @@ Object.assign(APIFlow, (() => {
     const timer = setTimeout(() => controller.abort(), 15000);
     let finalUrl, media, text;
     try {
-      const response = await fetch(source, {
+      const response = await APIFlow.transportFetch(source, {
         signal: controller.signal, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
-      });
+      },maximum);
       assert(response.ok, "Document request returned HTTP " + response.status + ".");
       media = response.headers.get("content-type") || "";
       assert(!media.toLowerCase().includes("text/html"), "Enter a direct OpenAPI, Swagger or SOAP WSDL document URL.");

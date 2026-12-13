@@ -1,0 +1,53 @@
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.FileProviders;
+
+const int Port = 5080;
+var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.ListenLocalhost(Port);
+    options.Limits.MaxRequestBodySize = 1024 * 1024;
+    options.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+});
+builder.Services.AddSingleton(new ProxyTransport(builder.Configuration));
+var app = builder.Build();
+
+// The listener and Host/Origin checks protect this local-only tool from DNS rebinding and cross-site POSTs.
+app.Use(async (context, next) =>
+{
+    var host = context.Request.Host;
+    if (!(host.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+          host.Host == "127.0.0.1" || host.Host == "[::1]" || host.Host == "::1") ||
+        host.Port != Port)
+    {
+        context.Response.StatusCode = 403;
+        return;
+    }
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    if (context.Request.Path.StartsWithSegments("/api/proxy") && HttpMethods.IsPost(context.Request.Method))
+    {
+        var origin = context.Request.Headers.Origin.ToString();
+        var expected = $"{context.Request.Scheme}://{context.Request.Host}";
+        var fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
+        if (!string.Equals(origin, expected, StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Headers["X-APIFlow-Proxy"].ToString() != "1" ||
+            (fetchSite.Length > 0 && fetchSite != "same-origin"))
+        {
+            context.Response.StatusCode = 403;
+            return;
+        }
+        context.Response.Headers.CacheControl = "no-store";
+    }
+    await next();
+});
+var staticRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+var provider = new PhysicalFileProvider(staticRoot);
+app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = provider });
+app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
+app.MapGet("/api/proxy/status", () => Results.Json(new { available = true }));
+app.MapPost("/api/proxy", (ProxyRequest request, ProxyTransport proxy, HttpContext context) =>
+    proxy.ForwardAsync(request, context.RequestAborted));
+app.Run();

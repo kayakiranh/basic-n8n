@@ -109,7 +109,7 @@
     else confirmAction("Discard unsaved changes?", "Save the flow first if you want to keep your edits.", "Discard Changes", action);
   }
   function refreshControls() {
-    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc"]) $(id).disabled = Boolean(session);
+    for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc", "transport-mode"]) $(id).disabled = Boolean(session);
     $("run").disabled = Boolean(session) || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
@@ -479,7 +479,7 @@
       el("h3", {text:item.name}), note(docById(node.doc).name),
       el("div",{class:"stack"},[
         note("Server: "+(item.baseUrl || "(not available)")),
-        A.mixedContentRisk(item.baseUrl) ? note("HTTP from an HTTPS page may be blocked as Mixed Content.",true) : null,
+        A.getTransportMode() === "direct" && A.mixedContentRisk(item.baseUrl) ? note("HTTP from an HTTPS page may be blocked as Mixed Content.",true) : null,
         btn("Server Address",()=>editServerAddress(node),{disabled:Boolean(session)})
       ]),
       !A.preceding(flow,node.id).length ? btn("Enter Request Data", () => openRequestData(node), {class:"primary", disabled:Boolean(session)}) : null,
@@ -1081,6 +1081,7 @@
   }
   function render() { refreshControls(); renderLibrary(); renderCanvas(); renderDetails(); renderResults(); }
   function openRun() {
+    const transportMode = A.getTransportMode();
     const {flow:snapshot, index} = A.normalizeFlow(flow);
     const steps = A.chain(snapshot);
     const getEndpoint = node => A.findEndpoint(index,node);
@@ -1101,9 +1102,10 @@
     modal("Review Run", el("div", {class:"fields"}, [
       note("This flow will send " + steps.length + " request(s) in dependency order. A joined node runs once after all its incoming steps finish."),
       el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
+      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy (allowlisted targets)" : "Direct browser fetch")),
       note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
-      [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
+      transportMode === "direct" && [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
       stop.label, field("Step timeout (milliseconds)", timeout)
     ]), [{text:"Run Flow", primary:true, action:() => {
       if (session) return;
@@ -1115,7 +1117,7 @@
         changed();
       }
       dialog.close();
-      const run = {cancelled:false,controller:null};
+      const run = {cancelled:false,controller:null,transportMode};
       session = run;
       report = canvasReport = null;
       currentStep = "";
@@ -1131,6 +1133,11 @@
       });
     }}]);
   }
+  $("transport-mode").onchange = () => {
+    A.setTransportMode($("transport-mode").value);
+    renderDetails();
+    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Only configured target origins are allowed." : "Direct mode: browser CORS and TLS restrictions apply.");
+  };
   $("new").onclick = () => replaceWorkspace(() => reset());
   $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
   $("import").onclick = () => $("flow-file").click();

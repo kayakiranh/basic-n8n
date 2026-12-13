@@ -60,4 +60,18 @@ OpenAPI 3.1 and Swagger 2.0 Petstore contracts are regression references. JSON r
 
 ### Browser fetch failures
 
-The imported API contract URL and the execution server URL are different. Both public Petstore regression documents declare `http://petstore.swagger.io/v2`, which may be blocked from an HTTPS page. Select a node → **Server Address** → **Use HTTPS** (only if the actual service supports HTTPS) → **Save Server Address**. Optionally apply to other existing nodes in the same API with the same documented server. For SOAP use the full service URL, not the WSDL URL. The override is stored in flow JSON, and the run review lists actual destinations. CORS must be allowed by the server; inspect browser Console and Network/OPTIONS. Redirects remain blocked, no proxy is added, and no-cors is not used because mapping requires a readable response.
+The imported API contract URL and the execution server URL are different. Both public Petstore regression documents declare `http://petstore.swagger.io/v2`, which may be blocked from an HTTPS page. Select a node → **Server Address** → **Use HTTPS** (only if the actual service supports HTTPS) → **Save Server Address**. Optionally apply to other existing nodes in the same API with the same documented server. For SOAP use the full service URL, not the WSDL URL. The override is stored in flow JSON, and the run review lists actual destinations. CORS must be allowed by the server; inspect browser Console and Network/OPTIONS. Redirects remain blocked for execution, and no-cors is not used because mapping requires a readable response. The optional local proxy below is available when browser CORS prevents execution.
+
+## Optional local .NET 10 proxy
+
+The original static mode remains available. To use the proxy, install the .NET 10 SDK and run from the repository root:
+
+```sh
+dotnet run --project proxy/APIFlow.Proxy.csproj
+```
+
+Open **http://localhost:5080**, select **.NET proxy** in the toolbar, and import/run the flow as usual. The same transport is used for API definition URLs, same-origin XSD imports and execution. Select **Direct browser** to return to the static behavior. Transport selection is session-only; imported flow files cannot change it. No automatic fallback or retry occurs.
+
+Configure `proxy/appsettings.json` → `Proxy:AllowedOrigins` before starting. The sample configuration allows a few public example origins only. An origin is scheme + host + port, not a path; restrict methods per origin. Explicit private network IP addresses can be configured per origin using `AllowedPrivateAddresses`; loopback, link-local, metadata and special-use destinations are denied. DNS addresses are checked and the socket connects to the checked IP; redirects, system proxies, ambient credentials and cookie jars are disabled. TLS validation stays enabled. The server binds only to localhost and accepts same-origin proxy POST requests. It is a single-user local development tool, not an authenticated public proxy. Do not expose it through a reverse proxy or port forwarding without adding authentication, authorization and network-level egress restrictions.
+
+The proxy forwards request bytes (JSON, SOAP 1.1/1.2, URL-encoded form and scalar multipart), returns upstream HTTP status, headers and bounded response bytes in a JSON envelope, and preserves existing mapping and reports. It does not persist flow or report data. Request body limit 512 KiB, response capture 768 KiB (definition import up to 5 MiB), concurrent upstream requests limited to four, server timeout 120 seconds maximum; browser timeouts and cancellation still apply. Proxy mode does not guarantee that a retired SOAP service exists or that the target accepts your credentials. Do not use real production secrets in downloaded flows/results.
