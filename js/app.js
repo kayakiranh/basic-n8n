@@ -447,7 +447,7 @@
       note(current.soap ? "Enter the complete SOAP service URL, not the WSDL URL." : "Enter the REST base URL including its base path, not the individual endpoint."),
       field("Server address",address),
       https,status,same.label,
-      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured allowlist. TLS certificate checks remain enabled.",true)
+      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured destination policy. TLS certificate checks remain enabled.",true)
     ]),[
       {text:"Reset to Document",action:()=>apply(undefined)},
       {text:"Save Server Address",primary:true,action:()=>apply(A.serverOverride(address.value))}
@@ -1170,7 +1170,7 @@
     modal("Review Run", el("div", {class:"fields"}, [
       note("This flow will send " + steps.length + " request(s) in dependency order. A joined node runs once after all its incoming steps finish."),
       el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
-      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy (allowlisted targets)" : "Direct browser fetch")),
+      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy" : "Direct browser fetch")),
       note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
       transportMode === "direct" && [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
@@ -1204,7 +1204,7 @@
   $("transport-mode").onchange = () => {
     A.setTransportMode($("transport-mode").value);
     renderDetails();
-    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Only configured target origins are allowed." : "Direct mode: browser CORS and TLS restrictions apply.");
+    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Target access follows the local proxy settings." : "Direct mode: browser CORS and TLS restrictions apply.");
   };
   $("new").onclick = () => replaceWorkspace(() => reset());
   $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
