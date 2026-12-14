@@ -126,7 +126,7 @@ Object.assign(APIFlow, (() => {
     return [...fields.values()];
   }
   // Inline accessible same-origin XSD dependencies so exported flows remain self-contained.
-  async function expandSoapSchemas(text, source, maximum, signal) {
+  async function expandSoapSchemas(text, source, maximum, signal, mode = APIFlow.getTransportMode()) {
     const root = xml(text);
     if (root.namespaceURI !== WSDL || root.localName !== "definitions") return text;
     const container = child(root,WSDL,"types");
@@ -151,7 +151,7 @@ Object.assign(APIFlow, (() => {
         try {
           let importedText = cached.get(address.href);
           if (importedText === undefined) {
-            const response = await APIFlow.transportFetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"},maximum-bytes);
+            const response = await APIFlow.transportFetch(address,{signal,credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"},maximum-bytes,mode);
             if (!response.ok) continue;
             const body = await APIFlow.bodyText(response,maximum-bytes);
             if (body.truncated) continue;

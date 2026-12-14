@@ -137,33 +137,51 @@ Object.assign(APIFlow, (() => {
     assert(file && file.size <= limits.import, "Select a file smaller than 5 MiB.");
     return parse(await file.text());
   }
-  async function loadApi(value, maximum = limits.import) {
+  async function loadApi(value, maximum = limits.import, mode = APIFlow.getTransportMode()) {
     const source = documentUrl(value);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    let finalUrl, media, text;
+    const timeoutMs = mode === "proxy" ? 30000 : 15000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const target = source.origin + source.pathname;
+    const transport = mode === "proxy" ? ".NET proxy" : "Direct browser";
+    let finalUrl, media, text, phase = "fetch";
     try {
       const response = await APIFlow.transportFetch(source, {
         signal: controller.signal, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
-      },maximum);
-      assert(response.ok, "Document request returned HTTP " + response.status + ".");
+      },maximum,mode);
+      phase = "response";
+      if (response.status >= 300 && response.status < 400 && mode === "proxy") {
+        let destination = "";
+        try {
+          const redirect = new URL(response.headers.get("location"),source);
+          if (response.headers.get("location") && /^https?:$/.test(redirect.protocol)) destination = " Redirect destination: "+redirect.origin+redirect.pathname+".";
+        } catch { /* No usable redirect target. */ }
+        throw Error("Document URL returned HTTP "+response.status+". Proxy redirects are disabled; enter the final document URL."+destination);
+      }
+      assert(response.ok, "Document request returned HTTP " + response.status + " via "+transport+" ("+target+").");
       media = response.headers.get("content-type") || "";
-      assert(!media.toLowerCase().includes("text/html"), "Enter a direct OpenAPI, Swagger or SOAP WSDL document URL.");
+      assert(!media.toLowerCase().includes("text/html"), "The server returned HTML instead of an API document. Enter the direct JSON/YAML/WSDL URL; an authentication or login page may also cause this error.");
       finalUrl = documentUrl(response.url || source.href).href;
       const content = await bodyText(response, maximum);
       assert(!content.truncated, "The document exceeds the remaining 5 MiB workspace limit.");
       text = content.text;
     } catch (error) {
-      if (controller.signal.aborted) throw Error("Timed out loading the API document.");
-      if (error instanceof TypeError) throw Error("Could not load the API document. Check the URL, network, TLS, or CORS settings.");
+      if (controller.signal.aborted) throw Error("Timed out loading the API document via "+transport+" after "+timeoutMs/1000+" seconds: "+target+".");
+      if (error.proxy) throw error;
+      if (error instanceof TypeError) {
+        if (phase === "response") throw Error("The document response could not be read via "+transport+": "+error.message);
+        if (mode === "proxy") throw Error("Proxy document request failed: "+error.message+" ("+target+").");
+        throw Error(APIFlow.fetchFailure(target)+" Transport: Direct browser. If using the local .NET host, select .NET proxy and retry the import.");
+      }
       throw error;
     } finally {
       clearTimeout(timer);
     }
+    assert(text.trim(), "The document response was empty: "+target+".");
     if (/^\s*</.test(text)) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
-      try { return {wsdl:await APIFlow.expandSoapSchemas(text,finalUrl,maximum,controller.signal),sourceUrl:finalUrl}; }
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try { return {wsdl:await APIFlow.expandSoapSchemas(text,finalUrl,maximum,controller.signal,mode),sourceUrl:finalUrl}; }
       finally { clearTimeout(timer); }
     }
     let spec;
