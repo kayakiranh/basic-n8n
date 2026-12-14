@@ -118,8 +118,12 @@ public sealed class ProxyTransport : IDisposable
     private bool AllowedAddress(IPAddress address, OriginRule? rule)
     {
         address = Normalize(address);
+        // Block known cloud platform addresses even when private network access is enabled.
+        if (address.Equals(IPAddress.Parse("168.63.129.16")) ||
+            address.Equals(IPAddress.Parse("fd00:ec2::254")) ||
+            address.Equals(IPAddress.Parse("fd20:ce::254"))) return false;
         if (IPAddress.IsLoopback(address)) return _allowLoopback;
-        // Link-local, metadata, multicast and other special-use addresses stay blocked.
+        // Link-local, multicast and other special-use addresses stay blocked.
         if (IsPublic(address)) return true;
         if (!IsPrivate(address)) return false;
         return _allowPrivateNetwork || (rule?.AllowedPrivateAddresses.Any(ip =>
