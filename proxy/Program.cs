@@ -57,7 +57,7 @@ app.Use(async (context, next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/proxy/status", () => Results.Json(new { available = true }));
+app.MapGet("/api/proxy/status", () => Results.Json(new { available = true, service = "APIFlow.Proxy" }));
 app.MapPost("/api/proxy", (ProxyRequest request, ProxyTransport proxy, HttpContext context) =>
     proxy.ForwardAsync(request, context.RequestAborted));
 app.Run();

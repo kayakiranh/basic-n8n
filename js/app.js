@@ -37,6 +37,7 @@
   let flow = A.newFlow(), apiIndex = new Map(), dirty = false, selected = "", from = "", scale = 1;
   let session = null, report = null, canvasReport = null, mappingReport = null, currentStep = "", viewerOptions = {search:"", raw:false, expanded:true};
   let samples = new Map();
+  let detectingProxy = true;
   // UI-only expansion state; no changes to saved flow JSON.
   const libraryOpen = new Map(), searchOpen = new Map();
   const endpoint = node => A.findEndpoint(apiIndex,node);
@@ -110,7 +111,8 @@
   }
   function refreshControls() {
     for (const id of ["new", "swagger", "import", "save", "run", "example", "empty-import", "import-results", "flow-name", "flow-desc", "transport-mode"]) $(id).disabled = Boolean(session);
-    $("run").disabled = Boolean(session) || !flow.nodes.length;
+    for (const id of ["swagger","empty-import","run","transport-mode"]) if (detectingProxy) $(id).disabled = true;
+    $("run").disabled = Boolean(session) || detectingProxy || !flow.nodes.length;
     $("run").hidden = Boolean(session);
     $("cancel").hidden = !session;
     $("cancel").disabled = Boolean(session?.cancelled);
@@ -447,7 +449,7 @@
       note(current.soap ? "Enter the complete SOAP service URL, not the WSDL URL." : "Enter the REST base URL including its base path, not the individual endpoint."),
       field("Server address",address),
       https,status,same.label,
-      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured allowlist. TLS certificate checks remain enabled.",true)
+      note("Only use addresses you trust. Direct mode uses browser security restrictions; proxy mode uses its configured destination policy. TLS certificate checks remain enabled.",true)
     ]),[
       {text:"Reset to Document",action:()=>apply(undefined)},
       {text:"Save Server Address",primary:true,action:()=>apply(A.serverOverride(address.value))}
@@ -1170,7 +1172,7 @@
     modal("Review Run", el("div", {class:"fields"}, [
       note("This flow will send " + steps.length + " request(s) in dependency order. A joined node runs once after all its incoming steps finish."),
       el("ol",{},steps.map(node => el("li",{text:node.method+" "+operationLabel(getEndpoint(node),node.path)}))),
-      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy (allowlisted targets)" : "Direct browser fetch")),
+      note("Transport: "+(transportMode === "proxy" ? "Local .NET proxy" : "Direct browser fetch")),
       note("API base URLs:"),
       el("ul", {}, [...destinations].map(url => el("li", {text:url}))),
       transportMode === "direct" && [...destinations].some(url=>A.mixedContentRisk(url)) ? note("One or more HTTP servers may be blocked by this HTTPS page. Close this dialog and change the relevant node's Server Address to a supported HTTPS URL.",true) : null,
@@ -1204,7 +1206,7 @@
   $("transport-mode").onchange = () => {
     A.setTransportMode($("transport-mode").value);
     renderDetails();
-    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Only configured target origins are allowed." : "Direct mode: browser CORS and TLS restrictions apply.");
+    notify(A.getTransportMode() === "proxy" ? "Proxy mode: import and execution use the same-origin .NET host. Target access follows the local proxy settings." : "Direct mode: browser CORS and TLS restrictions apply.");
   };
   $("new").onclick = () => replaceWorkspace(() => reset());
   $("swagger").onclick = $("empty-import").onclick = handle(openApiImport);
@@ -1253,12 +1255,12 @@
   $("flow-name").oninput = event => { flow.name = event.target.value; changed(); };
   $("flow-desc").oninput = event => { flow.description = event.target.value; changed(); };
   const documentSize = doc => new Blob([doc.wsdl ?? JSON.stringify(doc.spec)]).size;
-  async function readApiDocument(url, existing) {
+  async function readApiDocument(url, existing, mode = A.getTransportMode()) {
     const requestedUrl = A.documentUrl(url).href;
     const others = flow.documents.filter(doc => doc !== existing);
     const remaining = Math.max(0, A.limits.import - others.reduce((sum,doc) => sum + documentSize(doc),0));
     if (others.some(doc => [doc.requestedUrl,doc.sourceUrl].includes(requestedUrl))) throw Error("This document URL is already imported.");
-    const result = await A.loadApi(requestedUrl,remaining);
+    const result = await A.loadApi(requestedUrl,remaining,mode);
     if (others.some(doc => doc.sourceUrl === result.sourceUrl)) throw Error("This document URL is already imported.");
     if (documentSize(result) > remaining) throw Error("The combined API documents exceed the 5 MiB workspace limit.");
     const source = new URL(result.sourceUrl);
@@ -1292,15 +1294,17 @@
   function openApiUpdate(doc) {
     const address = input(doc.requestedUrl || doc.sourceUrl || "", {type:"url", maxlength:4096});
     const status = el("p", {class:"muted",role:"status"});
+    const transport = select([["direct","Direct browser"],["proxy",".NET proxy"]],A.getTransportMode());
     const workspace = flow;
     let loading = false;
     async function update() {
       if (loading) return;
       loading = true;
       address.readOnly = true;
-      status.textContent = "Fetching the latest API definition…";
+      transport.disabled = true;
+      status.textContent = "Fetching the latest API definition via "+transport.selectedOptions[0].textContent+"…";
       try {
-        const {doc:updated,api} = await readApiDocument(address.value,doc);
+        const {doc:updated,api} = await readApiDocument(address.value,doc,transport.value);
         const index = flow.documents.indexOf(doc);
         if (!address.isConnected || !dialog.open || workspace !== flow || index < 0 || session) return;
         const affected = flow.nodes.filter(node => node.doc === doc.id).map(node => [node,endpoint(node)]);
@@ -1325,16 +1329,19 @@
       } finally {
         loading = false;
         address.readOnly = false;
+        transport.disabled = false;
         status.textContent = "";
       }
     }
-    modal("Update API definition", el("div", {class:"fields"}, [field("Document URL",address),status]),
+    modal("Update API definition", el("div", {class:"fields"}, [field("Document URL",address),
+      field("Import transport",transport),status]),
       [{text:"Fetch Latest",primary:true,action:update}]);
   }
   function openApiImport() {
     if (flow.documents.length >= 20) throw Error("The workspace accepts up to 20 documents.");
     const addresses = textarea("", {placeholder:"https://api.example.com/openapi.json\nhttps://soap.example.com/service?wsdl", maxlength:81920, rows:5});
     const status = el("p", {class:"muted", role:"status"});
+    const transport = select([["direct","Direct browser"],["proxy",".NET proxy"]],A.getTransportMode());
     const board = flow;
     let loading = false;
     async function importDocuments() {
@@ -1346,11 +1353,13 @@
       let added = 0;
       loading = true;
       addresses.readOnly = true;
+      transport.disabled = true;
+      const mode = transport.value;
       try {
         for (const [index,url] of urls.entries()) {
           status.textContent = "Loading document " + (index + 1) + " of " + urls.length + "…";
           try {
-            const {doc,api} = await readApiDocument(url);
+            const {doc,api} = await readApiDocument(url,undefined,mode);
             if (!addresses.isConnected || !dialog.open || board !== flow || session) return;
             flow.documents.push(doc);
             apiIndex.set(doc.id, api);
@@ -1371,12 +1380,14 @@
       } finally {
         loading = false;
         addresses.readOnly = false;
+        transport.disabled = false;
         status.textContent = "";
       }
     }
     modal("Import API URLs", el("div", {class:"fields"}, [
       field("Document URLs, one per line", addresses),
-      note("Use direct links to Swagger/OpenAPI JSON or YAML documents, or SOAP WSDL documents."),
+      field("Import transport",transport),
+      note("Use direct links to Swagger/OpenAPI JSON or YAML documents, or SOAP WSDL documents. Select .NET proxy on the local host for endpoints blocked by browser CORS."),
       status
     ]), [{text:"Import APIs", primary:true, action:importDocuments}]);
   }
@@ -1421,4 +1432,15 @@
     event.returnValue = true;
   });
   render();
+  void A.detectLocalProxy().then(available=>{
+    if (available) {
+      A.setTransportMode("proxy");
+      $("transport-mode").value = "proxy";
+      notify("Local .NET proxy detected. Import and execution default to proxy mode.");
+    }
+  }).finally(()=>{
+    detectingProxy = false;
+    renderDetails();
+    refreshControls();
+  });
 })();

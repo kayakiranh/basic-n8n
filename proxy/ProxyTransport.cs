@@ -23,13 +23,37 @@ public sealed class ProxyTransport : IDisposable
           "keep-alive", "proxy-connection", "proxy-authorization", "cookie", "cookie2", "origin",
           "referer", "expect", "accept-encoding", "forwarded", "via", "x-forwarded-for",
           "x-forwarded-host", "x-forwarded-proto" };
+    private readonly bool _allowAnyOrigin;
+    private readonly bool _allowHttp;
+    private readonly bool _allowHttps;
+    private readonly bool _allowPrivateNetwork;
+    private readonly bool _allowLoopback;
     private readonly Dictionary<string, OriginRule> _rules = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class DestinationException(int status, string message, Exception? inner = null)
+        : IOException(message, inner)
+    {
+        public int Status { get; } = status;
+    }
+
+    private static DestinationException? FindDestinationError(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+            if (current is DestinationException destination) return destination;
+        return null;
+    }
     private readonly SemaphoreSlim _slots = new(4,4);
     private readonly HttpClient _client;
 
     public ProxyTransport(IConfiguration configuration)
     {
-        foreach (var rule in configuration.GetSection("Proxy:AllowedOrigins").Get<OriginRule[]>() ?? [])
+        var policy = configuration.GetSection("Proxy");
+        _allowAnyOrigin = policy.GetValue("AllowAnyOrigin", false);
+        _allowHttp = policy.GetValue("AllowHttp", true);
+        _allowHttps = policy.GetValue("AllowHttps", true);
+        _allowPrivateNetwork = policy.GetValue("AllowPrivateNetwork", false);
+        _allowLoopback = policy.GetValue("AllowLoopback", false);
+        foreach (var rule in policy.GetSection("AllowedOrigins").Get<OriginRule[]>() ?? [])
         {
             if (!TryTarget(rule.Origin, out var origin) || origin.AbsolutePath != "/" ||
                 !string.IsNullOrEmpty(origin.Query) || rule.Methods.Length == 0 ||
@@ -70,7 +94,7 @@ public sealed class ProxyTransport : IDisposable
     private static bool IsPublic(IPAddress address)
     {
         address = Normalize(address);
-        if (IPAddress.IsLoopback(address) || IsPrivate(address)) return false;
+        if (IPAddress.IsLoopback(address) || IsPrivate(address) || address.Equals(IPAddress.Parse("168.63.129.16"))) return false;
         var b = address.GetAddressBytes();
         if (address.AddressFamily == AddressFamily.InterNetwork)
             return b[0] is > 0 and < 224 && b[0] != 127 && !(b[0] == 169 && b[1] == 254) &&
@@ -83,31 +107,64 @@ public sealed class ProxyTransport : IDisposable
             !(b[0] == 0x20 && b[1] == 0x01 && (b[2] < 2 || b[2] == 0x0d && b[3] == 0xb8)) &&
             !(b[0] == 0x20 && b[1] == 0x02) && !(b[0] == 0x3f && b[1] == 0xff);
     }
-    private static bool AllowedAddress(IPAddress address, OriginRule rule) =>
-        IsPublic(address) || IsPrivate(address) &&
-        rule.AllowedPrivateAddresses.Any(ip => IPAddress.TryParse(ip,out var allowed) && Normalize(allowed).Equals(Normalize(address)));
+    private bool TargetAllowed(Uri target, string method, out OriginRule? rule)
+    {
+        _rules.TryGetValue(Origin(target), out rule);
+        if (target.Scheme == Uri.UriSchemeHttp && !_allowHttp ||
+            target.Scheme == Uri.UriSchemeHttps && !_allowHttps) return false;
+        return _allowAnyOrigin || rule is not null && rule.Methods.Contains(method, StringComparer.Ordinal);
+    }
+
+    private bool AllowedAddress(IPAddress address, OriginRule? rule)
+    {
+        address = Normalize(address);
+        // Block known cloud platform addresses even when private network access is enabled.
+        if (address.Equals(IPAddress.Parse("168.63.129.16")) ||
+            address.Equals(IPAddress.Parse("fd00:ec2::254")) ||
+            address.Equals(IPAddress.Parse("fd20:ce::254"))) return false;
+        if (IPAddress.IsLoopback(address)) return _allowLoopback;
+        // Link-local, multicast and other special-use addresses stay blocked.
+        if (IsPublic(address)) return true;
+        if (!IsPrivate(address)) return false;
+        return _allowPrivateNetwork || (rule?.AllowedPrivateAddresses.Any(ip =>
+            IPAddress.TryParse(ip, out var allowed) && Normalize(allowed).Equals(address)) ?? false);
+    }
 
     private async ValueTask<Stream> ConnectCheckedAsync(SocketsHttpConnectionContext context, CancellationToken token)
     {
         var uri = context.InitialRequestMessage.RequestUri;
-        if (uri is null || !_rules.TryGetValue(Origin(uri),out var rule))
-            throw new HttpRequestException("Destination not allowed.");
-        var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host,token);
-        // Reject mixed public/private answers instead of silently selecting an allowed one.
-        if (addresses.Length == 0 || addresses.Any(address => !AllowedAddress(address,rule)))
-            throw new HttpRequestException("DNS destination not allowed.");
-        foreach (var address in addresses)
+        if (uri is null || !TargetAllowed(uri, context.InitialRequestMessage.Method.Method, out var rule))
+            throw new DestinationException(403, "Destination is not permitted by the proxy policy.");
+        IPAddress[] addresses;
+        try
         {
-            var socket = new Socket(address.AddressFamily,SocketType.Stream,ProtocolType.Tcp) { NoDelay = true };
+            addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token);
+        }
+        catch (SocketException ex)
+        {
+            throw new DestinationException(502, $"DNS resolution failed for {context.DnsEndPoint.Host} ({ex.SocketErrorCode}). Check the hostname, VPN and DNS.", ex);
+        }
+        if (addresses.Length == 0)
+            throw new DestinationException(502, $"DNS returned no IP addresses for {context.DnsEndPoint.Host}.");
+        // Connect directly to a checked IP. Never re-resolve a hostname in the socket.
+        var allowed = addresses.Select(Normalize).Distinct().Where(address => AllowedAddress(address, rule)).ToArray();
+        if (allowed.Length == 0)
+            throw new DestinationException(403, $"DNS resolved {context.DnsEndPoint.Host} to blocked address(es): {string.Join(", ", addresses.Select(ip => ip.ToString()))}. Check private-network/loopback settings. Link-local and special-use destinations remain blocked.");
+        SocketException? lastError = null;
+        foreach (var address in allowed)
+        {
+            token.ThrowIfCancellationRequested();
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(address,context.DnsEndPoint.Port),token);
-                return new NetworkStream(socket,ownsSocket:true);
+                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), token);
+                return new NetworkStream(socket, ownsSocket: true);
             }
-            catch (SocketException) { socket.Dispose(); }
+            catch (SocketException ex) { lastError = ex; socket.Dispose(); }
             catch { socket.Dispose(); throw; }
         }
-        throw new HttpRequestException("Unable to connect to allowed destination.");
+        throw new DestinationException(502,
+            $"TCP connection failed to {context.DnsEndPoint.Host}:{context.DnsEndPoint.Port} ({lastError?.SocketErrorCode}). Checked IPs: {string.Join(", ", allowed.Select(ip => ip.ToString()))}. Check service availability, VPN, firewall and port.", lastError);
     }
     private static IResult Error(int status,string message) => Results.Json(new { error = message },statusCode:status);
     private static bool ValidHeader(string name,string value) =>
@@ -121,8 +178,8 @@ public sealed class ProxyTransport : IDisposable
         if (!TryTarget(input.Url,out var target) || input.Method is null || !Methods.Contains(input.Method) ||
             input.Maximum < 0 || input.Maximum > ImportLimit)
             return Error(400,"Invalid target URL, HTTP method or response limit.");
-        if (!_rules.TryGetValue(Origin(target),out var rule) || !rule.Methods.Contains(input.Method,StringComparer.Ordinal))
-            return Error(403,"Target origin or method is not in Proxy:AllowedOrigins.");
+        if (!TargetAllowed(target, input.Method, out _))
+            return Error(403, $"Target {input.Method} {Origin(target)} is blocked by Proxy:AllowHttp/AllowHttps or AllowedOrigins.");
         if (input.BodyBase64?.Length > ((RequestLimit+2)/3)*4)
             return Error(413,"Request body exceeds 512 KiB.");
         byte[]? bytes;
@@ -175,16 +232,20 @@ public sealed class ProxyTransport : IDisposable
         { return Error(504,"Upstream request timed out; the server may have processed it."); }
         catch (HttpRequestException ex)
         {
+            if (FindDestinationError(ex) is { } destination)
+                return Error(destination.Status, destination.Message);
             var reason = ex.HttpRequestError switch
             {
                 HttpRequestError.NameResolutionError => "DNS resolution failed.",
                 HttpRequestError.SecureConnectionError => "TLS negotiation or certificate validation failed.",
-                HttpRequestError.ConnectionError => "Connection failed or DNS destination was restricted.",
+                HttpRequestError.ConnectionError => "HTTP connection failed.",
                 HttpRequestError.InvalidResponse => "The upstream returned an invalid HTTP response.",
                 _ => "Upstream HTTP transport failed."
             };
-            return Error(502,reason+" Check the target and allowlist. The server may have processed the request.");
+            return Error(502, $"{reason} Target: {Origin(target)}. The server may have processed the request.");
         }
+        catch (DestinationException ex)
+        { return Error(ex.Status, ex.Message); }
         catch (IOException)
         { return Error(502,"Upstream response could not be read."); }
         finally { _slots.Release(); }

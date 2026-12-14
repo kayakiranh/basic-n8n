@@ -9,12 +9,28 @@ Object.assign(APIFlow, (() => {
     transportMode = mode;
   }
   function getTransportMode() { return transportMode; }
+  async function detectLocalProxy() {
+    if (typeof location === "undefined" || !/^https?:$/.test(location.protocol) ||
+        !["localhost","127.0.0.1","[::1]"].includes(location.hostname) || location.port !== "5080") return false;
+    const controller = new AbortController();
+    const timer = setTimeout(()=>controller.abort(),2000);
+    try {
+      const response = await fetch("/api/proxy/status",{signal:controller.signal,cache:"no-store",credentials:"omit",redirect:"error"});
+      if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return false;
+      const data = await response.json();
+      return data.available === true && data.service === "APIFlow.Proxy";
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  }
   function proxyError(message) { return Object.assign(Error(message),{proxy:true}); }
   async function transportFetch(url,options={},maximum=limits.response,mode=transportMode) {
     if (mode === "direct") return fetch(url,options);
     if (!/^https?:$/.test(location.protocol)) throw proxyError("Proxy mode requires opening APIFlow from the .NET host at http://localhost:5080.");
-    const request = new Request(String(url),{method:options.method || "GET",headers:options.headers,body:options.body});
-    const bytes = new Uint8Array(await request.arrayBuffer());
+    let request, bytes;
+    try {
+      request = new Request(String(url),{method:options.method || "GET",headers:options.headers,body:options.body});
+      bytes = new Uint8Array(await request.arrayBuffer());
+    } catch(error) { throw proxyError("Invalid proxy request configuration: "+error.message); }
     if (bytes.length > limits.request) throw proxyError("Proxy request exceeds 512 KiB.");
     let binary = "";
     for (let i=0;i<bytes.length;i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
@@ -32,10 +48,15 @@ Object.assign(APIFlow, (() => {
     }
     let payload;
     try { payload = await response.json(); }
-    catch { throw proxyError("The .NET proxy returned an invalid response. Check that APIFlow is served by the proxy host."); }
+    catch {
+      if (options.signal?.aborted) throw new DOMException("Request aborted","AbortError");
+      throw proxyError("The .NET proxy returned HTTP "+response.status+" without a valid JSON response. Check the local .NET host and its startup configuration.");
+    }
     if (!response.ok) throw proxyError("Proxy: "+(typeof payload.error === "string" ? payload.error : "HTTP "+response.status));
     if (!Number.isInteger(payload.status) || payload.status < 100 || payload.status > 599 || typeof payload.bodyBase64 !== "string" || typeof payload.truncated !== "boolean") throw proxyError("Invalid proxy response envelope.");
-    const decoded = Uint8Array.from(atob(payload.bodyBase64),c=>c.charCodeAt(0));
+    let decoded;
+    try { decoded = Uint8Array.from(atob(payload.bodyBase64),c=>c.charCodeAt(0)); }
+    catch { throw proxyError("The .NET proxy returned invalid response body encoding."); }
     if (decoded.length > maximum) throw proxyError("Proxy response exceeded the requested capture limit.");
     return {status:payload.status,ok:payload.status>=200 && payload.status<300,url:request.url,
       headers:new Map(Object.entries(payload.headers || {}).map(([key,value])=>[key.toLowerCase(),String(value)])),
@@ -213,5 +234,5 @@ Object.assign(APIFlow, (() => {
     session.completedAt = new Date().toISOString();
     publish();
   }
-  return {limits, bodyText, execute, wireBody, mixedContentRisk, fetchFailure, transportFetch, setTransportMode, getTransportMode};
+  return {limits, bodyText, execute, wireBody, mixedContentRisk, fetchFailure, transportFetch, setTransportMode, getTransportMode, detectLocalProxy};
 })());
